@@ -74,10 +74,10 @@ xbps-install -y \
   eudev-libudev-devel libdisplay-info-devel wayland-devel \
   libxkbcommon-devel pixman-devel MesaLib-devel libglvnd-devel \
   pipewire-devel pango-devel cairo-devel glib-devel dbus-devel \
-  gtk4-devel libadwaita-devel
+  gtk4-devel libadwaita-devel shaderc
 ```
 
-Minimal/CI containers starting from `ghcr.io/void-linux/void-glibc-full:latest` also need `rust cargo git bash zstd`.
+Minimal/CI containers starting from `ghcr.io/void-linux/void-glibc-full:latest` also need `rust cargo git bash zstd`, and `SHADERC_LIB_DIR=/usr/lib` tells `shaderc-sys` to link Void's `shaderc` package instead of compiling bundled C++ shaderc via CMake.
 
 ---
 

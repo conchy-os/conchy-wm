@@ -23,7 +23,7 @@ jobs:
             eudev-libudev-devel libdisplay-info-devel wayland-devel \
             libxkbcommon-devel pixman-devel MesaLib-devel libglvnd-devel \
             pipewire-devel pango-devel cairo-devel glib-devel dbus-devel \
-            gtk4-devel libadwaita-devel && \
+            gtk4-devel libadwaita-devel shaderc && \
           git config --global --add safe.directory '*'
 
       - name: Checkout conchy-wm
@@ -51,6 +51,9 @@ jobs:
 
       - name: Check formatting, clippy, and tests
         working-directory: conchy-wm
+        env:
+          SHADERC_LIB_DIR: /usr/lib
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
