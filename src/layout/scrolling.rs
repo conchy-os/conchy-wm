@@ -3,9 +3,9 @@ use std::iter::{self, zip};
 use std::rc::Rc;
 use std::time::Duration;
 
+use conchy_ipc::{ColumnDisplay, SizeChange, WindowLayout};
 use conchy_wm_config::utils::MergeWith as _;
 use conchy_wm_config::{CenterFocusedColumn, PresetSize, Struts};
-use conchy_ipc::{ColumnDisplay, SizeChange, WindowLayout};
 use ordered_float::NotNan;
 use smithay::backend::renderer::element::RenderElement;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size};
@@ -1141,7 +1141,11 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         );
     }
 
-    fn activate_column_with_anim_config(&mut self, idx: usize, config: conchy_wm_config::Animation) {
+    fn activate_column_with_anim_config(
+        &mut self,
+        idx: usize,
+        config: conchy_wm_config::Animation,
+    ) {
         if self.active_column_idx == idx
             // During a DnD scroll, animate even when activating the same window, for DnD hold.
             && (self.columns.is_empty() || !self.view_offset.is_dnd_scroll())
@@ -2997,7 +3001,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     let window_rect = Rectangle::new(window_pos, window_size);
 
                     let view = Rectangle::from_size(self.view_size);
-                    return view.intersection(window_rect).map(|rect| self.map_rect_out(rect));
+                    return view
+                        .intersection(window_rect)
+                        .map(|rect| self.map_rect_out(rect));
                 }
             }
         }

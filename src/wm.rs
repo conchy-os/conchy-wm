@@ -7815,6 +7815,9 @@ niri_render_elements! {
     }
 }
 
+#[cfg(feature = "dbus")]
+type OutputShot = (Vec<u8>, Size<i32, Physical>, Rectangle<i32, Physical>);
+
 /// Combines per-output RGBA8 screenshots into one image covering `geo`.
 ///
 /// Each shot is `(pixels, size, dst)`: the output rendered at its own scale with physical `size`,
@@ -7822,10 +7825,7 @@ niri_render_elements! {
 /// as is; others are resampled with bilinear filtering. Areas not covered by any output are left
 /// transparent.
 #[cfg(feature = "dbus")]
-fn compose_screenshot(
-    geo: Rectangle<i32, Physical>,
-    shots: &[(Vec<u8>, Size<i32, Physical>, Rectangle<i32, Physical>)],
-) -> Vec<u8> {
+fn compose_screenshot(geo: Rectangle<i32, Physical>, shots: &[OutputShot]) -> Vec<u8> {
     let _span = tracy_client::span!("compose_screenshot");
 
     let (w, h) = (geo.size.w as usize, geo.size.h as usize);

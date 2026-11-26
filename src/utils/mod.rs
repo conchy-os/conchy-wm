@@ -624,7 +624,7 @@ pub fn get_surface_toplevel_coords(surface: &WlSurface) -> Point<i32, Logical> {
 }
 
 pub fn get_surface_size(surface: &WlSurface) -> Size<i32, Logical> {
-    with_states(&surface, |states| {
+    with_states(surface, |states| {
         states
             .data_map
             .get::<RendererSurfaceStateUserData>()

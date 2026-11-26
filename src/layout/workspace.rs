@@ -2,12 +2,12 @@ use std::cmp::max;
 use std::rc::Rc;
 use std::time::Duration;
 
+use conchy_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
 use conchy_wm_config::utils::MergeWith as _;
 use conchy_wm_config::{
     CenterFocusedColumn, CornerRadius, MainAxis, OutputName, PresetSize,
     Workspace as WorkspaceConfig,
 };
-use conchy_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
 use smithay::backend::renderer::element::{Kind, RenderElement};
 use smithay::desktop::{layer_map_for_output, Window};
 use smithay::output::Output;

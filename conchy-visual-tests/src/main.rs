@@ -1,5 +1,6 @@
 #[macro_use]
 extern crate tracing;
+extern crate conchy_wm as niri;
 
 use std::env;
 

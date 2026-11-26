@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    name: Void glibc (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    container: ghcr.io/void-linux/void-glibc-full:latest
+
+    steps:
+      - name: Install Void Linux build dependencies
+        shell: sh
+        run: |
+          xbps-install -Suy xbps && xbps-install -uy && xbps-install -y \
+            rust cargo git bash zstd \
+            pkg-config gcc clang cmake python3 ninja \
+            libdrm-devel libgbm-devel libinput-devel libseat-devel \
+            eudev-libudev-devel libdisplay-info-devel wayland-devel \
+            libxkbcommon-devel pixman-devel MesaLib-devel libglvnd-devel \
+            pipewire-devel pango-devel cairo-devel glib-devel dbus-devel \
+            gtk4-devel libadwaita-devel && \
+          git config --global --add safe.directory '*'
+
+      - name: Checkout conchy-wm
+        uses: actions/checkout@v4
+        with:
+          path: conchy-wm
+
+      - name: Checkout smithay
+        uses: actions/checkout@v4
+        with:
+          repository: conchy-os/smithay
+          path: smithay
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            conchy-wm/target
+          key: void-glibc-${{ runner.os }}-${{ hashFiles('conchy-wm/Cargo.lock') }}
+          restore-keys: |
+            void-glibc-${{ runner.os }}-
+
+      - name: Check formatting, clippy, and tests
+        working-directory: conchy-wm
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace

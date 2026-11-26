@@ -6,9 +6,11 @@ use super::client::Window;
 use super::*;
 
 fn fixture() -> Fixture {
-    let mut config = Config::default();
     // The decoration globals are only visible to clients when we prefer no CSD.
-    config.prefer_no_csd = true;
+    let config = Config {
+        prefer_no_csd: true,
+        ..Default::default()
+    };
     let mut f = Fixture::with_config(config);
     f.add_output(1, (1920, 1080));
     f

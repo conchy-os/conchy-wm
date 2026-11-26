@@ -36,12 +36,12 @@ use std::mem;
 use std::rc::Rc;
 use std::time::Duration;
 
-use monitor::{InsertHint, InsertPosition, InsertWorkspace, MonitorAddWindowTarget};
+use conchy_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
 use conchy_wm_config::utils::MergeWith as _;
 use conchy_wm_config::{
     Config, CornerRadius, LayoutPart, PresetSize, Workspace as WorkspaceConfig, WorkspaceReference,
 };
-use conchy_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
+use monitor::{InsertHint, InsertPosition, InsertWorkspace, MonitorAddWindowTarget};
 use scrolling::{Column, ColumnWidth};
 use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::RenderElement;
@@ -665,7 +665,7 @@ impl HitType {
     pub fn offset_win_pos(mut self, offset: Point<f64, Logical>) -> Self {
         match &mut self {
             HitType::Input { win_pos } => *win_pos += offset,
-            HitType::Activate { .. } => (),
+            HitType::Activate => (),
         }
         self
     }

@@ -538,7 +538,7 @@ impl<W: LayoutElement> Tile<W> {
                 if self.options.animations.off || self.options.animations.window_movement.0.off {
                     self.dim_animation = None;
                 } else {
-                    let anim_config = self.options.animations.window_movement.0.clone();
+                    let anim_config = self.options.animations.window_movement.0;
                     self.dim_animation = Some(DimAnimation {
                         anim: Animation::new(
                             self.clock.clone(),
