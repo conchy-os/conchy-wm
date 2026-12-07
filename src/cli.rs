@@ -26,6 +26,10 @@ pub struct Cli {
     /// on a TTY as your non-main compositor instance, to avoid messing up the global environment.
     #[arg(long)]
     pub session: bool,
+    /// Run in greeter mode (`greetd`): load minimal greeter defaults when `--config`
+    /// is omitted and exit the compositor once the startup command finishes.
+    #[arg(long)]
+    pub greeter: bool,
     /// Command to run upon compositor startup.
     #[arg(last = true)]
     pub command: Vec<OsString>,

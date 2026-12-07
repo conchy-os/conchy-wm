@@ -190,7 +190,7 @@ use crate::render_helpers::{
     encompassing_geo, render_to_dmabuf, render_to_shm, render_to_texture, render_to_vec, shaders,
     RenderCtx, RenderTarget,
 };
-#[cfg(feature = "xdp-gnome-screencast")]
+#[cfg(feature = "screencast")]
 use crate::screencasting::Screencasting;
 use crate::ui::config_error_notification::ConfigErrorNotification;
 use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
@@ -469,7 +469,9 @@ pub struct Niri {
 
     pub satellite: Option<Satellite>,
 
-    #[cfg(feature = "xdp-gnome-screencast")]
+    pub is_software_renderer: bool,
+
+    #[cfg(feature = "screencast")]
     pub casting: Screencasting,
 }
 
@@ -965,11 +967,11 @@ impl State {
         self.refresh_image_copy_capture();
         self.niri.refresh_image_copy_cursor_sessions();
 
-        #[cfg(feature = "xdp-gnome-screencast")]
+        #[cfg(feature = "screencast")]
         self.niri.refresh_mapped_cast_outputs();
         // Should happen before refresh_window_rules(), but after anything that can start or stop
         // screencasts.
-        #[cfg(feature = "xdp-gnome-screencast")]
+        #[cfg(feature = "screencast")]
         self.niri.refresh_mapped_cast_window_rules();
         self.ipc_refresh_casts();
 
@@ -1815,6 +1817,8 @@ impl State {
             self.niri.layout.unname_workspace(&name);
         }
 
+        apply_software_renderer_tuning(&mut config, self.niri.is_software_renderer);
+
         self.niri.layout.update_config(&config);
         for mapped in self.niri.mapped_layer_surfaces.values_mut() {
             mapped.update_config(&config);
@@ -2399,7 +2403,7 @@ impl State {
         });
     }
 
-    #[cfg(not(feature = "xdp-gnome-screencast"))]
+    #[cfg(not(feature = "screencast"))]
     pub fn set_dynamic_cast_target(&mut self, _target: CastTarget) {}
 
     #[cfg(feature = "dbus")]
@@ -2430,7 +2434,7 @@ impl State {
             let on_done = {
                 let to_screenshot = to_screenshot.clone();
                 move |path| {
-                    let msg = NiriToScreenshot::ScreenshotResult(Some(path));
+                    let msg = NiriToScreenshot::ScreenshotResult(path);
                     if let Err(err) = to_screenshot.send_blocking(msg) {
                         warn!("error sending path to screenshot: {err:?}");
                     }
@@ -2472,7 +2476,7 @@ impl State {
 
         let mut windows = HashMap::new();
 
-        #[cfg(feature = "xdp-gnome-screencast")]
+        #[cfg(feature = "screencast")]
         windows.insert(
             self.niri.casting.dynamic_cast_id_for_portal.get(),
             gnome_shell_introspect::WindowProperties {
@@ -2819,6 +2823,9 @@ impl Niri {
         event_loop.insert_source(executor, |_, _, _| ()).unwrap();
 
         let display_handle = display.handle();
+        let is_software_renderer = env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some();
+        apply_software_renderer_tuning(&mut config.borrow_mut(), is_software_renderer);
+
         let config_ = config.borrow();
         let config_file_output_config = config_.outputs.clone();
 
@@ -2826,7 +2833,7 @@ impl Niri {
 
         let rate = 1.0 / config_.animations.slowdown.max(0.001);
         animation_clock.set_rate(rate);
-        animation_clock.set_complete_instantly(config_.animations.off);
+        animation_clock.set_complete_instantly(config_.animations.off || is_software_renderer);
 
         let layout = Layout::new(animation_clock.clone(), &config_);
 
@@ -3095,7 +3102,7 @@ impl Niri {
             }
         };
 
-        #[cfg(feature = "xdp-gnome-screencast")]
+        #[cfg(feature = "screencast")]
         let screencasting = Screencasting::new(&event_loop);
 
         let display_source = Generic::new(display, Interest::READ, Mode::Level);
@@ -3279,7 +3286,9 @@ impl Niri {
 
             satellite: None,
 
-            #[cfg(feature = "xdp-gnome-screencast")]
+            is_software_renderer,
+
+            #[cfg(feature = "screencast")]
             casting: screencasting,
         };
 
@@ -4691,7 +4700,7 @@ impl Niri {
         let is_locked = self.is_locked();
         let suspend_all = is_locked || !self.monitors_active;
 
-        #[cfg(feature = "xdp-gnome-screencast")]
+        #[cfg(feature = "screencast")]
         let casts = &self.casting.casts;
 
         let config = self.config.borrow();
@@ -4702,7 +4711,7 @@ impl Niri {
             // still exempts them below, same as for a locked screen.
             #[allow(unused_mut)]
             let mut suspended = suspend_all || mapped.is_minimized();
-            #[cfg(feature = "xdp-gnome-screencast")]
+            #[cfg(feature = "screencast")]
             if suspended {
                 let id = mapped.id().get();
                 let exempt = casts.iter().any(|cast| match &cast.target {
@@ -4801,6 +4810,7 @@ impl Niri {
 
     // Updates only those render elements that go in the xray buffer.
     pub fn update_xray_render_elements(&mut self, output: Option<&Output>) {
+        let blur_options = BlurOptions::from(self.effective_blur());
         for (out, state) in self.output_state.iter_mut() {
             if output.is_none_or(|output| out == output) {
                 let scale = Scale::from(out.current_scale().fractional_scale());
@@ -4815,7 +4825,6 @@ impl Niri {
                     state.xray.workspaces.push((geo, bg_color));
                 }
                 state.xray.backdrop_color = state.backdrop_buffer.color();
-                let blur_options = BlurOptions::from(self.config.borrow().blur);
                 for buf in &state.xray.background {
                     let mut buffer = buf.borrow_mut();
                     buffer.update_size(size, scale);
@@ -5409,7 +5418,7 @@ impl Niri {
         // to err on the safe side.
         self.send_frame_callbacks(output);
         crate::with_primary_renderer_any!(backend, |renderer| {
-            #[cfg(feature = "xdp-gnome-screencast")]
+            #[cfg(feature = "screencast")]
             {
                 // Render and send to PipeWire screencast streams.
                 self.render_for_screen_cast(renderer, output, target_presentation_time);
@@ -6711,10 +6720,10 @@ impl Niri {
         Ok(sync)
     }
 
-    #[cfg(not(feature = "xdp-gnome-screencast"))]
+    #[cfg(not(feature = "screencast"))]
     pub fn stop_casts_for_target(&mut self, _target: CastTarget) {}
 
-    #[cfg(not(feature = "xdp-gnome-screencast"))]
+    #[cfg(not(feature = "screencast"))]
     pub fn stop_cast(&mut self, _session_id: crate::utils::CastSessionId) {}
 
     pub fn debug_toggle_damage(&mut self) {
@@ -6918,16 +6927,7 @@ impl Niri {
                 debug!("saving screenshot to {path:?}");
 
                 if create_parent {
-                    if let Some(parent) = path.parent() {
-                        // Relative paths with one component, i.e. "test.png", have Some("") parent.
-                        if !parent.as_os_str().is_empty() {
-                            if let Err(err) = std::fs::create_dir_all(parent) {
-                                if err.kind() != std::io::ErrorKind::AlreadyExists {
-                                    warn!("error creating screenshot directory: {err:?}");
-                                }
-                            }
-                        }
-                    }
+                    ensure_screenshot_parent_dir(&path);
                 }
 
                 match std::fs::write(&path, buf) {
@@ -6961,7 +6961,7 @@ impl Niri {
         &mut self,
         renderer: &mut R,
         include_pointer: bool,
-        on_done: impl FnOnce(PathBuf) + Send + 'static,
+        on_done: impl FnOnce(Option<PathBuf>) + Send + 'static,
     ) -> anyhow::Result<()>
     where
         UniversalTextureRenderElement: RenderElement<R>,
@@ -7048,10 +7048,13 @@ impl Niri {
         debug!("saving screenshot to {path:?}");
 
         thread::spawn(move || {
+            ensure_screenshot_parent_dir(&path);
+
             let file = match std::fs::File::create(&path) {
                 Ok(file) => file,
                 Err(err) => {
                     warn!("error creating file: {err:?}");
+                    on_done(None);
                     return;
                 }
             };
@@ -7059,10 +7062,11 @@ impl Niri {
             let w = std::io::BufWriter::new(file);
             if let Err(err) = write_png_rgba8(w, geo.size.w as u32, geo.size.h as u32, &pixels) {
                 warn!("error encoding screenshot image: {err:?}");
+                on_done(None);
                 return;
             }
 
-            on_done(path);
+            on_done(Some(path));
         });
 
         Ok(())
@@ -7604,22 +7608,51 @@ impl Niri {
         let _span = tracy_client::span!("Niri::recompute_layer_rules");
 
         let mut changed = false;
-        {
-            let config = self.config.borrow();
-            let rules = &config.layer_rules;
-
-            for mapped in self.mapped_layer_surfaces.values_mut() {
-                if mapped.recompute_layer_rules(rules, self.is_at_startup) {
-                    changed = true;
-                    mapped.update_config(&config);
-                }
+        let config = self.config.borrow();
+        for mapped in self.mapped_layer_surfaces.values_mut() {
+            if mapped.recompute_layer_rules(&config.layer_rules, self.is_at_startup) {
+                changed = true;
+                mapped.update_config(&config);
             }
         }
+        drop(config);
 
         if changed {
             // FIXME: granular.
             self.queue_redraw_all();
         }
+    }
+
+    pub fn effective_blur(&self) -> conchy_wm_config::Blur {
+        let mut blur = self.config.borrow().blur;
+        if self.is_software_renderer {
+            blur.off = true;
+        }
+        blur
+    }
+
+    pub fn set_software_renderer(&mut self, software: bool) {
+        if self.is_software_renderer == software {
+            return;
+        }
+        self.is_software_renderer = software;
+        if software {
+            info!("software renderer detected; disabling compositor blur and animations");
+        }
+        {
+            let mut borrowed = self.config.borrow_mut();
+            apply_software_renderer_tuning(&mut borrowed, software);
+        }
+        {
+            let borrowed = self.config.borrow();
+            self.layout.update_config(&borrowed);
+            for mapped in self.mapped_layer_surfaces.values_mut() {
+                mapped.update_config(&borrowed);
+            }
+            self.clock.set_complete_instantly(borrowed.animations.off);
+        }
+        self.update_xray_render_elements(None);
+        self.queue_redraw_all();
     }
 
     pub fn reset_pointer_inactivity_timer(&mut self) {
@@ -7875,4 +7908,47 @@ fn compose_screenshot(geo: Rectangle<i32, Physical>, shots: &[OutputShot]) -> Ve
     }
 
     out
+}
+
+fn ensure_screenshot_parent_dir(path: &std::path::Path) {
+    if let Some(parent) = path.parent() {
+        // Relative paths with one component, i.e. "test.png", have Some("") parent.
+        if !parent.as_os_str().is_empty() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                if err.kind() != std::io::ErrorKind::AlreadyExists {
+                    warn!("error creating screenshot directory: {err:?}");
+                }
+            }
+        }
+    }
+}
+
+fn apply_software_renderer_tuning(config: &mut Config, is_software: bool) -> bool {
+    if !is_software || (config.blur.off && config.animations.off) {
+        return false;
+    }
+    config.blur.off = true;
+    config.animations.off = true;
+    true
+}
+
+#[cfg(test)]
+mod software_renderer_tests {
+    use super::*;
+
+    #[test]
+    fn software_renderer_disables_blur_and_animations() {
+        let mut cfg = Config::default();
+        cfg.blur.off = false;
+        cfg.animations.off = false;
+
+        assert!(!apply_software_renderer_tuning(&mut cfg, false));
+        assert!(!cfg.blur.off);
+        assert!(!cfg.animations.off);
+
+        assert!(apply_software_renderer_tuning(&mut cfg, true));
+        assert!(cfg.blur.off);
+        assert!(cfg.animations.off);
+        assert!(!apply_software_renderer_tuning(&mut cfg, true));
+    }
 }

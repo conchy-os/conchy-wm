@@ -829,7 +829,7 @@ impl State {
         let mut seen = HashSet::new();
 
         // Check PipeWire screencasts.
-        #[cfg(feature = "xdp-gnome-screencast")]
+        #[cfg(feature = "screencast")]
         {
             // Check pending dynamic casts.
             for pending in &self.niri.casting.pending_dynamic_casts {

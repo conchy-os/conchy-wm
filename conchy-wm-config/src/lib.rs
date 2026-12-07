@@ -16,14 +16,13 @@ extern crate tracing;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use knuffel::errors::DecodeError;
 use knuffel::Decode as _;
-use miette::{miette, Context as _, IntoDiagnostic as _};
+use miette::{miette, Context as _};
 
 #[macro_use]
 pub mod macros;
@@ -102,15 +101,21 @@ pub enum ConfigPath {
     /// Load the config only from this path, never create it.
     Explicit(PathBuf),
 
-    /// Default config path.
-    ///
-    /// Prioritize the user path, fallback to the system path, fallback to creating the user path
-    /// at compositor startup.
+    /// Built-in minimal config used in `--greeter` mode when no override exists on disk.
+    GreeterDefault,
+
+    /// Default layered config path:
+    /// `defaults_path` (or embedded `default-config.kdl` when `builtin_fallback` is true),
+    /// then `system_path`, then `user_path` (plus `shortcuts.kdl`).
     Regular {
+        /// Factory defaults config path, usually `/usr/share/conchy/defaults/wm.kdl`.
+        defaults_path: Option<PathBuf>,
         /// User config path, usually `$XDG_CONFIG_HOME/conchy/wm.kdl`.
         user_path: PathBuf,
         /// System config path, usually `/etc/conchy/wm.kdl`.
         system_path: PathBuf,
+        /// Whether to fall back to embedded `default-config.kdl` if `defaults_path` is absent.
+        builtin_fallback: bool,
     },
 }
 
@@ -215,7 +220,17 @@ where
                 // Multipart sections.
                 "output" => {
                     let part = Output::decode_node(node, ctx)?;
-                    config.borrow_mut().outputs.0.push(part);
+                    let mut cfg = config.borrow_mut();
+                    if let Some(existing) = cfg
+                        .outputs
+                        .0
+                        .iter_mut()
+                        .find(|o| o.name.eq_ignore_ascii_case(&part.name))
+                    {
+                        *existing = part;
+                    } else {
+                        cfg.outputs.0.push(part);
+                    }
                 }
                 "spawn-at-startup" => m_push!(spawn_at_startup),
                 "spawn-sh-at-startup" => m_push!(spawn_sh_at_startup),
@@ -476,37 +491,62 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> ConfigParseResult<Self, miette::Report> {
-        let contents = match fs::read_to_string(path) {
-            Ok(x) => x,
-            Err(err) => {
-                return ConfigParseResult::from_err(
-                    miette!(err).context(format!("error reading {path:?}")),
-                );
+        let mut includes = Vec::new();
+        let config = Rc::new(RefCell::new(Config::default()));
+        let res = Self::apply_file(path, config, &mut includes).and_then(|cfg| {
+            Self::apply_shortcuts(cfg.take(), path, &mut includes)
+                .map_err(|err| miette::Report::from(err).context("error parsing"))
+        });
+
+        match res {
+            Ok(cfg) => {
+                debug!("loaded config from {path:?}");
+                ConfigParseResult {
+                    config: Ok(cfg),
+                    includes,
+                }
             }
-        };
+            Err(err) => ConfigParseResult {
+                config: Err(err),
+                includes,
+            },
+        }
+    }
 
-        let ConfigParseResult {
-            config,
-            mut includes,
-        } = Self::parse(path, &contents);
-        let config = config.and_then(|config| Self::apply_shortcuts(config, path, &mut includes));
-
-        ConfigParseResult { config, includes }.map_config_res(|res| {
-            let config = res.context("error parsing")?;
-            debug!("loaded config from {path:?}");
-            Ok(config)
-        })
+    fn apply_file(
+        path: &Path,
+        config: Rc<RefCell<Config>>,
+        includes: &mut Vec<PathBuf>,
+    ) -> Result<Rc<RefCell<Config>>, miette::Report> {
+        let contents = fs::read_to_string(path)
+            .map_err(|err| miette!(err).context(format!("error reading {path:?}")))?;
+        Self::parse_into(path, &contents, config.clone(), includes)
+            .map_err(|err| miette::Report::from(err).context("error parsing"))?;
+        debug!("loaded config layer from {path:?}");
+        Ok(config)
     }
 
     pub fn parse(path: &Path, text: &str) -> ConfigParseResult<Self, ConfigIncludeError> {
+        let config = Rc::new(RefCell::new(Config::default()));
+        let mut includes = Vec::new();
+        let res = Self::parse_into(path, text, config.clone(), &mut includes);
+        let config = res.map(|()| config.take());
+        ConfigParseResult { config, includes }
+    }
+
+    fn parse_into(
+        path: &Path,
+        text: &str,
+        config: Rc<RefCell<Config>>,
+        includes: &mut Vec<PathBuf>,
+    ) -> Result<(), ConfigIncludeError> {
         let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let filename = path
             .file_name()
             .and_then(OsStr::to_str)
             .unwrap_or("config.kdl");
 
-        let config = Rc::new(RefCell::new(Config::default()));
-        let includes = Rc::new(RefCell::new(Includes(Vec::new())));
+        let layer_includes = Rc::new(RefCell::new(Includes(Vec::new())));
         let include_errors = Rc::new(RefCell::new(IncludeErrors(Vec::new())));
         let include_stack = HashSet::from([path.to_path_buf()]);
 
@@ -517,7 +557,7 @@ impl Config {
                 ctx.set(BasePath(base.clone()));
                 ctx.set(RootBase(base));
                 ctx.set(Recursion(0));
-                ctx.set(includes.clone());
+                ctx.set(layer_includes.clone());
                 ctx.set(include_errors.clone());
                 ctx.set(IncludeStack(include_stack));
                 ctx.set(SawMruBinds(Rc::new(Cell::new(false))));
@@ -525,16 +565,12 @@ impl Config {
             },
         );
 
-        let includes = includes.take().0;
+        includes.extend(layer_includes.take().0);
         let include_errors = include_errors.take().0;
-        let config = part
-            .map(|_| config.take())
-            .map_err(move |err| ConfigIncludeError {
-                main: err,
-                includes: include_errors,
-            });
-
-        ConfigParseResult { config, includes }
+        part.map(|_| ()).map_err(move |err| ConfigIncludeError {
+            main: err,
+            includes: include_errors,
+        })
     }
 
     /// Name of the file next to the main config that the shell's shortcut editor writes.
@@ -603,95 +639,106 @@ impl Config {
 }
 
 impl ConfigPath {
-    /// Loads the config, returns an error if it doesn't exist.
+    /// Loads the config layers (`defaults_path`/built-in -> `system_path` -> `user_path`).
     pub fn load(&self) -> ConfigParseResult<Config, miette::Report> {
         let _span = tracy_client::span!("ConfigPath::load");
 
-        self.load_inner(|user_path, system_path| {
-            Err(miette!(
-                "no config file found; create one at {user_path:?} or {system_path:?}",
-            ))
-        })
+        match self {
+            ConfigPath::Explicit(path) => Config::load(path),
+            ConfigPath::GreeterDefault => {
+                let text = include_str!("../../resources/greeter-config.kdl");
+                Config::parse(Path::new("greeter-config.kdl"), text).map_config_res(|res| {
+                    res.map_err(|err| {
+                        miette::Report::from(err).context("error parsing greeter config")
+                    })
+                })
+            }
+            ConfigPath::Regular {
+                defaults_path,
+                user_path,
+                system_path,
+                builtin_fallback,
+            } => Self::load_regular(
+                defaults_path.as_deref(),
+                system_path,
+                user_path,
+                *builtin_fallback,
+            ),
+        }
         .map_config_res(|res| res.context("error loading config"))
     }
 
-    /// Loads the config, or creates it if it doesn't exist.
-    ///
-    /// Returns a tuple containing the path that was created, if any, and the loaded config.
-    ///
-    /// If the config was created, but for some reason could not be read afterwards,
-    /// this may return `(Some(_), Err(_))`.
+    /// Loads the config without copying default config files into the user config directory.
     pub fn load_or_create(&self) -> (Option<&Path>, ConfigParseResult<Config, miette::Report>) {
         let _span = tracy_client::span!("ConfigPath::load_or_create");
-
-        let mut created_at = None;
-
-        let result = self
-            .load_inner(|user_path, _| {
-                Self::create(user_path, &mut created_at)
-                    .map(|()| user_path)
-                    .with_context(|| format!("error creating config at {user_path:?}"))
-            })
-            .map_config_res(|res| res.context("error loading config"));
-
-        (created_at, result)
+        (None, self.load())
     }
 
-    fn load_inner<'a>(
-        &'a self,
-        maybe_create: impl FnOnce(&'a Path, &'a Path) -> miette::Result<&'a Path>,
+    fn load_regular(
+        defaults_path: Option<&Path>,
+        system_path: &Path,
+        user_path: &Path,
+        builtin_fallback: bool,
     ) -> ConfigParseResult<Config, miette::Report> {
-        let path = match self {
-            ConfigPath::Explicit(path) => path.as_path(),
-            ConfigPath::Regular {
-                user_path,
-                system_path,
-            } => {
-                if user_path.exists() {
-                    user_path.as_path()
-                } else if system_path.exists() {
-                    system_path.as_path()
-                } else {
-                    match maybe_create(user_path.as_path(), system_path.as_path()) {
-                        Ok(x) => x,
-                        Err(err) => return ConfigParseResult::from_err(miette!(err)),
-                    }
-                }
+        let has_defaults = defaults_path.is_some_and(Path::exists);
+        let has_system = system_path.exists();
+        let has_user = user_path.exists();
+
+        if !has_defaults && !has_system && !has_user && !builtin_fallback {
+            return ConfigParseResult::from_err(miette!(
+                "no config file found; create one at {user_path:?} or {system_path:?}",
+            ));
+        }
+
+        let mut includes = Vec::new();
+        let config = Rc::new(RefCell::new(Config::default()));
+
+        if let Some(path) = defaults_path.filter(|p| p.exists()) {
+            if let Err(err) = Config::apply_file(path, config.clone(), &mut includes) {
+                return ConfigParseResult {
+                    config: Err(err),
+                    includes,
+                };
             }
-        };
-        Config::load(path)
-    }
-
-    fn create<'a>(path: &'a Path, created_at: &mut Option<&'a Path>) -> miette::Result<()> {
-        if let Some(default_parent) = path.parent() {
-            fs::create_dir_all(default_parent)
-                .into_diagnostic()
-                .with_context(|| format!("error creating config directory {default_parent:?}"))?;
+        } else if builtin_fallback {
+            let text = include_str!("../../resources/default-config.kdl");
+            if let Err(err) = Config::parse_into(
+                Path::new("default-config.kdl"),
+                text,
+                config.clone(),
+                &mut includes,
+            ) {
+                return ConfigParseResult {
+                    config: Err(miette::Report::from(err).context("error parsing default config")),
+                    includes,
+                };
+            }
         }
 
-        // Create the config and fill it with the default config if it doesn't exist.
-        let mut new_file = match File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-            res => res,
+        if has_system {
+            if let Err(err) = Config::apply_file(system_path, config.clone(), &mut includes) {
+                return ConfigParseResult {
+                    config: Err(err),
+                    includes,
+                };
+            }
         }
-        .into_diagnostic()
-        .with_context(|| format!("error opening config file at {path:?}"))?;
 
-        *created_at = Some(path);
+        if has_user {
+            if let Err(err) = Config::apply_file(user_path, config.clone(), &mut includes) {
+                return ConfigParseResult {
+                    config: Err(err),
+                    includes,
+                };
+            }
+        }
 
-        let default = include_bytes!("../../resources/default-config.kdl");
-
-        new_file
-            .write_all(default)
-            .into_diagnostic()
-            .with_context(|| format!("error writing default config to {path:?}"))?;
-
-        Ok(())
+        let res = Config::apply_shortcuts(config.take(), user_path, &mut includes)
+            .map_err(|err| miette::Report::from(err).context("error parsing"));
+        ConfigParseResult {
+            config: res,
+            includes,
+        }
     }
 }
 
@@ -2720,15 +2767,6 @@ binds {
         -            natural_scroll: false,
         +            natural_scroll: true,
 
-        -    spawn_at_startup: [],
-        +    spawn_at_startup: [
-        +        SpawnAtStartup {
-        +            command: [
-        +                "waybar",
-        +            ],
-        +        },
-        +    ],
-
         -                0.3333333333333333,
         +                0.33333,
 
@@ -2736,5 +2774,82 @@ binds {
         +                0.66667,
         "#,
         );
+    }
+
+    #[test]
+    fn layered_regular_defaults_and_user_overrides() {
+        let dir =
+            std::env::temp_dir().join(format!("conchy-wm-layered-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let defaults_path = dir.join("defaults-wm.kdl");
+        let system_path = dir.join("system-wm.kdl");
+        let user_path = dir.join("user-wm.kdl");
+
+        fs::write(
+            &defaults_path,
+            r#"
+layout {
+    gaps 16
+}
+output "eDP-1" {
+    scale 2.0
+}
+binds {
+    Mod+Return { spawn "alacritty"; }
+    Mod+D { spawn "conchy-shell" "toggle-launcher"; }
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            &user_path,
+            r#"
+layout {
+    gaps 6
+}
+output "eDP-1" {
+    scale 1.25
+}
+binds {
+    Mod+D { spawn "my-launcher"; }
+}
+"#,
+        )
+        .unwrap();
+
+        let path = ConfigPath::Regular {
+            defaults_path: Some(defaults_path),
+            system_path,
+            user_path: user_path.clone(),
+            builtin_fallback: true,
+        };
+        let loaded = path.load().config.unwrap();
+        assert_eq!(loaded.layout.gaps, 6.0);
+        assert_eq!(loaded.outputs.0.len(), 1);
+        assert_eq!(loaded.outputs.0[0].scale.map(|s| s.0), Some(1.25));
+        // Built-in factory bind Mod+Return survives while Mod+D is overridden.
+        assert_eq!(loaded.binds.0.len(), 2);
+
+        // Removing user config does not re-create it on load_or_create().
+        fs::remove_file(&user_path).unwrap();
+        let (created_at, fallback_res) = path.load_or_create();
+        assert!(created_at.is_none());
+        assert!(!user_path.exists());
+        assert_eq!(fallback_res.config.unwrap().layout.gaps, 16.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_builtin_greeter_default_config() {
+        let res = ConfigPath::GreeterDefault.load();
+        assert!(res.includes.is_empty());
+        let cfg = res.config.unwrap();
+        assert!(cfg.prefer_no_csd);
+        assert!(cfg.hotkey_overlay.skip_at_startup);
+        assert!(cfg.animations.off);
     }
 }

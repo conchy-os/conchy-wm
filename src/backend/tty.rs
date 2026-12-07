@@ -895,23 +895,29 @@ impl Tty {
             GbmDevice::new(device_fd.device_fd())
         }?;
 
+        let mut is_software_device = false;
         let mut try_initialize_gpu = || {
             let display = unsafe { EGLDisplay::new(gbm.clone())? };
             let egl_device = EGLDevice::device_for_display(&display)?;
+            let is_software = egl_device.is_software();
 
-            // Software EGL devices (e.g., llvmpipe/softpipe) are rejected for now. They have some
-            // problems (segfault on importing dmabufs from other renderers) and need to be
-            // excluded from some places like DRM leasing.
+            // Software EGL devices (e.g., llvmpipe/softpipe) are skipped for secondary GPUs
+            // because importing dmabufs across heterogeneous renderers can segfault, and they
+            // must be excluded from DRM leasing. Allow software only on the primary GPU so
+            // VMs and systems without hardware 3D acceleration can still render frames.
             ensure!(
-                !egl_device.is_software(),
-                "software EGL renderers are skipped"
+                !is_software || node == self.primary_node,
+                "software EGL renderers are skipped on non-primary devices"
             );
+            is_software_device = is_software;
 
-            let render_node = egl_device
-                .try_get_render_node()
-                .ok()
-                .flatten()
-                .unwrap_or(node);
+            let render_node = egl_device.try_get_render_node().ok().flatten().unwrap_or(
+                if node == self.primary_node {
+                    self.primary_render_node
+                } else {
+                    node
+                },
+            );
             self.gpu_manager
                 .add_node(render_node, gbm.clone())
                 .context("error adding render node to GPU manager")?;
@@ -948,9 +954,13 @@ impl Tty {
 
             if renderer.as_gles_renderer().is_some() {
                 let gles_renderer = renderer.as_gles_renderer().unwrap();
+                let is_software = gles_renderer.is_software();
                 resources::init(gles_renderer);
                 shaders::init(gles_renderer);
                 blend::FrameBlendState::init(gles_renderer);
+                if is_software || is_software_device {
+                    niri.set_software_renderer(true);
+                }
             } else if renderer.as_vulkan_renderer().is_some() {
                 shaders::init_vulkan(renderer.as_vulkan_renderer().unwrap());
                 info!("running on the vulkan renderer");
@@ -1033,9 +1043,13 @@ impl Tty {
             })
             .unwrap();
 
-        let drm_lease_state = DrmLeaseState::new::<State>(&niri.display_handle, &node)
-            .map_err(|err| warn!("error initializing DRM leasing for {node}: {err:?}"))
-            .ok();
+        let drm_lease_state = if is_software_device {
+            None
+        } else {
+            DrmLeaseState::new::<State>(&niri.display_handle, &node)
+                .map_err(|err| warn!("error initializing DRM leasing for {node}: {err:?}"))
+                .ok()
+        };
 
         let device = OutputDevice {
             token,
@@ -3151,7 +3165,7 @@ impl Tty {
         self.ipc_outputs.clone()
     }
 
-    #[cfg(feature = "xdp-gnome-screencast")]
+    #[cfg(feature = "screencast")]
     pub fn primary_gbm_device(&self) -> Option<GbmDevice<DeviceFd>> {
         // Try to find a device corresponding to the primary render node.
         let device = self

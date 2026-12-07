@@ -83,6 +83,50 @@ pub fn spawn<T: AsRef<OsStr> + Send + 'static>(command: Vec<T>, token: Option<Xd
     }
 }
 
+/// Spawns the greeter child directly (without double-forking) and notifies `on_exit`
+/// when it finishes so `conchy-wm --greeter` can exit cleanly for `greetd`.
+pub fn spawn_and_notify_exit(
+    command: Vec<std::ffi::OsString>,
+    on_exit: calloop::channel::Sender<()>,
+) {
+    if command.is_empty() {
+        let _ = on_exit.send(());
+        return;
+    }
+
+    let exit_tx = on_exit.clone();
+    let res = thread::Builder::new()
+        .name("Greeter Child Watcher".to_owned())
+        .spawn(move || {
+            let (prog, args) = command.split_first().unwrap();
+            let mut proc = Command::new(prog);
+            proc.args(args);
+            proc.env_remove("NOTIFY_SOCKET");
+            proc.env_remove("DISPLAY");
+            unsafe { proc.pre_exec(crate::utils::signals::unblock_all) };
+
+            match proc.spawn() {
+                Ok(mut child) => match child.wait() {
+                    Ok(status) => {
+                        debug!("greeter child exited with {status:?}");
+                    }
+                    Err(err) => {
+                        warn!("error waiting for greeter child: {err:?}");
+                    }
+                },
+                Err(err) => {
+                    warn!("error spawning greeter child {prog:?}: {err:?}");
+                }
+            }
+            let _ = exit_tx.send(());
+        });
+
+    if let Err(err) = res {
+        warn!("error spawning greeter watcher thread: {err:?}");
+        let _ = on_exit.send(());
+    }
+}
+
 /// Spawns the command through the shell.
 ///
 /// We hardcode `sh -c`, consistent with other compositors:

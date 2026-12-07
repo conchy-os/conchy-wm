@@ -115,15 +115,15 @@ impl State {
 
             // Resolve rules for newly mapped layer surfaces.
             if was_unmapped {
-                let config = self.niri.config.borrow();
-
-                let rules = &config.layer_rules;
-                let rules = ResolvedLayerRules::compute(rules, layer, self.niri.is_at_startup);
-
                 let output_size = output_size(&output);
                 let scale = output.current_scale().fractional_scale();
+                let rules = {
+                    let config = self.niri.config.borrow();
+                    ResolvedLayerRules::compute(&config.layer_rules, layer, self.niri.is_at_startup)
+                };
 
                 let hook = add_mapped_layer_pre_commit_hook(layer);
+                let config = self.niri.config.borrow();
                 let mapped = MappedLayer::new(
                     layer.clone(),
                     hook,
@@ -133,6 +133,7 @@ impl State {
                     self.niri.clock.clone(),
                     &config,
                 );
+                drop(config);
 
                 let prev = self
                     .niri
@@ -143,17 +144,21 @@ impl State {
                 }
             } else {
                 // The surface remains mapped.
-                if let Some(mapped) = self.niri.mapped_layer_surfaces.get_mut(layer) {
-                    // Check if the layer changed.
-                    if mapped.take_recompute_rules_on_commit() {
-                        let config = self.niri.config.borrow();
-                        if mapped
-                            .recompute_layer_rules(&config.layer_rules, self.niri.is_at_startup)
-                        {
+                let recompute = self
+                    .niri
+                    .mapped_layer_surfaces
+                    .get_mut(layer)
+                    .map(|mapped| mapped.take_recompute_rules_on_commit());
+                if recompute == Some(true) {
+                    let rules = self.niri.config.borrow().layer_rules.clone();
+                    let is_at_startup = self.niri.is_at_startup;
+                    let config = self.niri.config.borrow();
+                    if let Some(mapped) = self.niri.mapped_layer_surfaces.get_mut(layer) {
+                        if mapped.recompute_layer_rules(&rules, is_at_startup) {
                             mapped.update_config(&config);
                         }
                     }
-                } else {
+                } else if recompute.is_none() {
                     error!("MappedLayer missing for a mapped surface");
                 }
             }

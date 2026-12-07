@@ -17,9 +17,9 @@ pub mod gnome_shell_screenshot;
 pub mod mutter_display_config;
 pub mod mutter_service_channel;
 
-#[cfg(feature = "xdp-gnome-screencast")]
+#[cfg(feature = "screencast")]
 pub mod mutter_screen_cast;
-#[cfg(feature = "xdp-gnome-screencast")]
+#[cfg(feature = "screencast")]
 use mutter_screen_cast::ScreenCast;
 
 use self::freedesktop_screensaver::ScreenSaver;
@@ -38,7 +38,7 @@ pub struct DBusServers {
     pub conn_screen_saver: Option<Connection>,
     pub conn_screen_shot: Option<Connection>,
     pub conn_introspect: Option<Connection>,
-    #[cfg(feature = "xdp-gnome-screencast")]
+    #[cfg(feature = "screencast")]
     pub conn_screen_cast: Option<Connection>,
     pub conn_login1: Option<Connection>,
     pub conn_locale1: Option<Connection>,
@@ -91,7 +91,8 @@ impl DBusServers {
                 .unwrap();
             dbus.conn_display_config = try_start(display_config, is_session_instance);
 
-            let screen_saver = ScreenSaver::new(niri.is_fdo_idle_inhibited.clone());
+            let screen_saver =
+                ScreenSaver::new(niri.is_fdo_idle_inhibited.clone(), niri.stop_signal.clone());
             dbus.conn_screen_saver = try_start(screen_saver, is_session_instance);
 
             let (to_niri, from_screenshot) = calloop::channel::channel();
@@ -120,7 +121,7 @@ impl DBusServers {
             let introspect = Introspect::new(to_niri, from_niri);
             dbus.conn_introspect = try_start(introspect, is_session_instance);
 
-            #[cfg(feature = "xdp-gnome-screencast")]
+            #[cfg(feature = "screencast")]
             {
                 let (to_niri, from_screen_cast) = calloop::channel::channel();
                 niri.event_loop

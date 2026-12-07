@@ -35,7 +35,7 @@ pub struct Winit {
     damage_tracker: OutputDamageTracker,
     render_node: Option<DrmNode>,
     dmabuf_global: Option<DmabufGlobal>,
-    #[cfg(feature = "xdp-gnome-screencast")]
+    #[cfg(feature = "screencast")]
     gbm_device: Option<smithay::backend::allocator::gbm::GbmDevice<smithay::utils::DeviceFd>>,
     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
 }
@@ -160,7 +160,7 @@ impl Winit {
             damage_tracker,
             render_node: None,
             dmabuf_global: None,
-            #[cfg(feature = "xdp-gnome-screencast")]
+            #[cfg(feature = "screencast")]
             gbm_device: None,
             ipc_outputs,
         })
@@ -178,6 +178,7 @@ impl Winit {
         resources::init(renderer);
         shaders::init(renderer);
         crate::render_helpers::blend::FrameBlendState::init(renderer);
+        let is_software = renderer.is_software();
 
         let config = self.config.borrow();
         if let Some(src) = config.animations.window_resize.custom_shader.as_deref() {
@@ -190,6 +191,10 @@ impl Winit {
             shaders::set_custom_open_program(renderer, Some(src));
         }
         drop(config);
+
+        if is_software {
+            niri.set_software_renderer(true);
+        }
 
         niri.update_shaders();
 
@@ -212,7 +217,7 @@ impl Winit {
 
         self.create_dmabuf_global(niri);
 
-        #[cfg(feature = "xdp-gnome-screencast")]
+        #[cfg(feature = "screencast")]
         if let Err(err) = self.create_gbm_device() {
             debug!("couldn't create GBM device for screencasting: {err:?}");
         };
@@ -258,7 +263,7 @@ impl Winit {
         assert!(self.dmabuf_global.replace(dmabuf_global).is_none());
     }
 
-    #[cfg(feature = "xdp-gnome-screencast")]
+    #[cfg(feature = "screencast")]
     fn create_gbm_device(&mut self) -> anyhow::Result<()> {
         use std::os::fd::OwnedFd;
 
@@ -283,7 +288,7 @@ impl Winit {
         Ok(())
     }
 
-    #[cfg(feature = "xdp-gnome-screencast")]
+    #[cfg(feature = "screencast")]
     pub fn gbm_device(
         &self,
     ) -> Option<smithay::backend::allocator::gbm::GbmDevice<smithay::utils::DeviceFd>> {

@@ -106,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Sub::Validate { config } => {
                 tracy_client::Client::start();
 
-                config_path(config).load().config?;
+                config_path(config, cli.greeter).load().config?;
                 info!("config is valid");
                 return Ok(());
             }
@@ -159,7 +159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("conchy-wm: starting version {}", &version());
 
     // Load the config.
-    let config_path = config_path(cli.config);
+    let config_path = config_path(cli.config, cli.greeter);
     env::remove_var("CONCHY_CONFIG");
     env::remove_var("NIRI_CONFIG");
     let (config_created_at, config_load_result) = config_path.load_or_create();
@@ -266,7 +266,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     watcher::setup(&mut state, &config_path, config_includes);
 
     // Spawn commands from cli and auto-start.
-    spawn(cli.command, None);
+    if cli.greeter {
+        let (tx, rx) = calloop::channel::channel();
+        state
+            .niri
+            .event_loop
+            .insert_source(rx, move |event, _, state| match event {
+                calloop::channel::Event::Msg(()) => state.niri.stop_signal.stop(),
+                calloop::channel::Event::Closed => (),
+            })
+            .unwrap();
+        niri::utils::spawning::spawn_and_notify_exit(cli.command, tx);
+    } else {
+        spawn(cli.command, None);
+    }
 
     for elem in spawn_at_startup {
         spawn(elem.command, None);
@@ -365,17 +378,43 @@ fn system_config_path() -> PathBuf {
     PathBuf::from("/etc/conchy/wm.kdl")
 }
 
-fn config_path(cli_path: Option<PathBuf>) -> ConfigPath {
+fn defaults_config_path() -> PathBuf {
+    if let Some(dir) = env::var_os("CONCHY_DEFAULTS_DIR").filter(|x| !x.is_empty()) {
+        return PathBuf::from(dir).join("wm.kdl");
+    }
+    PathBuf::from("/usr/share/conchy/defaults/wm.kdl")
+}
+
+fn greeter_config_path() -> ConfigPath {
+    for candidate in [
+        PathBuf::from("/etc/conchy/greeter.kdl"),
+        defaults_config_path().with_file_name("greeter.kdl"),
+        PathBuf::from("/usr/share/conchy/greeter.kdl"),
+    ] {
+        if candidate.exists() {
+            return ConfigPath::Explicit(candidate);
+        }
+    }
+    ConfigPath::GreeterDefault
+}
+
+fn config_path(cli_path: Option<PathBuf>, greeter: bool) -> ConfigPath {
     if let Some(explicit) = cli_path.or_else(env_config_path) {
         return ConfigPath::Explicit(explicit);
     }
+    if greeter {
+        return greeter_config_path();
+    }
 
+    let defaults_path = defaults_config_path();
     let system_path = system_config_path();
 
     if let Some(user_path) = default_config_path() {
         ConfigPath::Regular {
-            user_path,
+            defaults_path: Some(defaults_path),
             system_path,
+            user_path,
+            builtin_fallback: true,
         }
     } else {
         // Couldn't find the home directory, or whatever.

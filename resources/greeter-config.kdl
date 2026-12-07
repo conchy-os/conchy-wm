@@ -1,0 +1,18 @@
+// Minimal Conchy WM configuration for conchy-greet under greetd.
+prefer-no-csd
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+animations {
+    off
+}
+
+layout {
+    background-color "#0d0f14"
+}
+
+binds {
+    Mod+Space { switch-layout "next"; }
+}

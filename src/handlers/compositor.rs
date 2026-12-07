@@ -193,10 +193,7 @@ impl CompositorHandler for State {
                         .map(|(mapped, _)| mapped.window.clone());
 
                     let hook = add_mapped_toplevel_pre_commit_hook(toplevel);
-                    let mapped = {
-                        let config = self.niri.config.borrow();
-                        Mapped::new(window, rules, hook, &config)
-                    };
+                    let mapped = Mapped::new(window, rules, hook, &self.niri.config.borrow());
                     let window = mapped.window.clone();
 
                     let target = if let Some(p) = &parent {

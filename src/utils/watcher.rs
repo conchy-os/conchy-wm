@@ -21,11 +21,22 @@ struct WatcherInner {
     /// The paths we're watching.
     path: ConfigPath,
 
-    /// Last observed props of the watched file.
-    last_props: Option<Props>,
+    /// Last observed state of the watched layer files.
+    last_props: Option<WatchProps>,
 
     /// Last observed props for included files.
     includes: HashMap<PathBuf, Option<Props>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchProps {
+    Explicit(Props),
+    GreeterDefault,
+    Regular {
+        defaults: Option<Props>,
+        system: Option<Props>,
+        user: Option<Props>,
+    },
 }
 
 /// Properties of the watched file.
@@ -42,6 +53,14 @@ struct Props {
     /// symlink target may change without mtime. This is common on nix where everything is a
     /// symlink to /nix/store, which keeps no mtime (= 1970-01-01).
     canonical: PathBuf,
+}
+
+impl Props {
+    fn from_path(path: &Path) -> io::Result<Self> {
+        let canonical = path.canonicalize()?;
+        let mtime = canonical.metadata()?.modified()?;
+        Ok(Self { mtime, canonical })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -118,27 +137,41 @@ impl Watcher {
     }
 }
 
-impl Props {
-    fn from_path(path: &Path) -> io::Result<Self> {
-        let canonical = path.canonicalize()?;
-        let mtime = canonical.metadata()?.modified()?;
-        Ok(Self { mtime, canonical })
-    }
-
+impl WatchProps {
     fn from_config_path(config_path: &ConfigPath) -> io::Result<Self> {
         match config_path {
-            ConfigPath::Explicit(path) => Self::from_path(path),
+            ConfigPath::Explicit(path) => Props::from_path(path).map(Self::Explicit),
+            ConfigPath::GreeterDefault => Ok(Self::GreeterDefault),
             ConfigPath::Regular {
+                defaults_path,
                 user_path,
                 system_path,
-            } => Self::from_path(user_path).or_else(|_| Self::from_path(system_path)),
+                builtin_fallback,
+            } => {
+                let defaults = defaults_path
+                    .as_ref()
+                    .and_then(|p| Props::from_path(p).ok());
+                let system = Props::from_path(system_path).ok();
+                let user = Props::from_path(user_path).ok();
+                if !builtin_fallback && defaults.is_none() && system.is_none() && user.is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "no config file found",
+                    ));
+                }
+                Ok(Self::Regular {
+                    defaults,
+                    system,
+                    user,
+                })
+            }
         }
     }
 }
 
 impl WatcherInner {
     pub fn new(path: ConfigPath, includes: Vec<PathBuf>) -> Self {
-        let last_props = Props::from_config_path(&path).ok();
+        let last_props = WatchProps::from_config_path(&path).ok();
 
         let mut rv = Self {
             path,
@@ -150,7 +183,7 @@ impl WatcherInner {
     }
 
     pub fn check(&mut self) -> CheckResult {
-        if let Ok(new_props) = Props::from_config_path(&self.path) {
+        if let Ok(new_props) = WatchProps::from_config_path(&self.path) {
             if self.last_props.as_ref() != Some(&new_props) {
                 self.last_props = Some(new_props);
                 CheckResult::Changed
@@ -230,14 +263,21 @@ mod tests {
     fn canon(config_path: &ConfigPath) -> &PathBuf {
         match config_path {
             ConfigPath::Explicit(path) => path,
+            ConfigPath::GreeterDefault => unreachable!("greeter default has no path on disk"),
             ConfigPath::Regular {
+                defaults_path,
                 user_path,
                 system_path,
+                ..
             } => {
                 if user_path.exists() {
                     user_path
-                } else {
+                } else if system_path.exists() {
                     system_path
+                } else if let Some(defaults) = defaults_path.as_ref().filter(|p| p.exists()) {
+                    defaults
+                } else {
+                    user_path
                 }
             }
         }
@@ -275,8 +315,10 @@ mod tests {
                     user_path,
                     system_path,
                 } => ConfigPath::Regular {
+                    defaults_path: None,
                     user_path: dir.join(user_path),
                     system_path: dir.join(system_path),
+                    builtin_fallback: false,
                 },
             };
 
@@ -678,13 +720,13 @@ mod tests {
             test.assert_changed_to("user config");
 
             cmd!(sh, "touch system-niri/config.kdl").run()?;
-            test.assert_unchanged();
+            test.assert_changed_to("user config");
 
             sh.remove_path("system-niri")?;
-            test.assert_unchanged();
+            test.assert_changed_to("user config");
 
             sh.write_file("system-niri/config.kdl", "new system config")?;
-            test.assert_unchanged();
+            test.assert_changed_to("user config");
 
             sh.remove_path("user-niri")?;
             test.assert_changed_to("new system config");
@@ -728,7 +770,7 @@ mod tests {
             test.assert_changed_to("gen 1");
 
             cmd!(sh, "ln -s {store}/gen2 system-niri/config.kdl").run()?;
-            test.assert_unchanged();
+            test.assert_changed_to("gen 1");
 
             cmd!(sh, "unlink user-niri/config.kdl").run()?;
             test.assert_changed_to("gen 2");
@@ -737,18 +779,52 @@ mod tests {
             test.assert_changed_to("gen 3");
 
             cmd!(sh, "ln -sf {store}/gen1 system-niri/config.kdl").run()?;
-            test.assert_unchanged();
+            test.assert_changed_to("gen 3");
 
             cmd!(sh, "unlink system-niri/config.kdl").run()?;
-            test.assert_unchanged();
+            test.assert_changed_to("gen 3");
 
             cmd!(sh, "ln -s {store}/gen1 system-niri/config.kdl").run()?;
-            test.assert_unchanged();
+            test.assert_changed_to("gen 3");
 
             cmd!(sh, "unlink user-niri/config.kdl").run()?;
             test.assert_changed_to("gen 1");
 
             Ok(())
         })
+    }
+
+    #[test]
+    fn layered_defaults_and_user_fallbacks() -> Result {
+        let sh = Shell::new()?;
+        let temp_dir = sh.create_temp_dir()?;
+        sh.change_dir(temp_dir.path());
+        let dir = sh.current_dir();
+
+        sh.write_file("defaults/wm.kdl", "layout { gaps 16; }")?;
+        let config_path = ConfigPath::Regular {
+            defaults_path: Some(dir.join("defaults/wm.kdl")),
+            system_path: dir.join("system/wm.kdl"),
+            user_path: dir.join("user/wm.kdl"),
+            builtin_fallback: true,
+        };
+        let mut test = TestUtil {
+            watcher: WatcherInner::new(config_path, Vec::new()),
+        };
+        test.assert_unchanged();
+
+        sh.write_file("user/wm.kdl", "layout { gaps 8; }")?;
+        test.assert_changed_to("layout { gaps 8; }");
+
+        // Factory defaults upgrade while user overrides stay untouched.
+        sh.write_file("defaults/wm.kdl", "layout { gaps 12; }")?;
+        test.assert_changed_to("layout { gaps 8; }");
+
+        // Deleting user config falls back cleanly to defaults.
+        sh.remove_path("user/wm.kdl")?;
+        test.assert_changed_to("layout { gaps 12; }");
+
+        test.assert_unchanged();
+        Ok(())
     }
 }

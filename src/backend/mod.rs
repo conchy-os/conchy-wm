@@ -255,7 +255,7 @@ impl Backend {
         }
     }
 
-    #[cfg(feature = "xdp-gnome-screencast")]
+    #[cfg(feature = "screencast")]
     pub fn gbm_device(
         &self,
     ) -> Option<smithay::backend::allocator::gbm::GbmDevice<smithay::utils::DeviceFd>> {

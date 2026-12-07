@@ -20,7 +20,7 @@ pub use wm as niri;
 pub mod protocols;
 pub mod render_helpers;
 pub mod rubber_band;
-#[cfg(feature = "xdp-gnome-screencast")]
+#[cfg(feature = "screencast")]
 pub mod screencasting;
 pub mod ui;
 pub mod utils;
