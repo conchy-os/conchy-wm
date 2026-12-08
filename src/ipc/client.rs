@@ -49,6 +49,8 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
         Msg::RequestError => Request::ReturnError,
         Msg::OverviewState => Request::OverviewState,
         Msg::Casts => Request::Casts,
+        Msg::SaveSessionLayout => Request::SaveSessionLayout,
+        Msg::RestoreSessionLayout { launch } => Request::RestoreSessionLayout { launch: *launch },
         Msg::RawRequest => {
             let mut buf = Vec::new();
             let mut stdin = std::io::stdin().lock();
@@ -569,6 +571,14 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
             for cast in casts {
                 print_cast(&cast);
                 println!();
+            }
+        }
+        Msg::SaveSessionLayout | Msg::RestoreSessionLayout { .. } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&response).context("error formatting response")?
+                );
             }
         }
         Msg::RawRequest => {

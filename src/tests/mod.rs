@@ -11,6 +11,7 @@ mod floating;
 mod fullscreen;
 mod layer_shell;
 mod remove_output;
+mod session_restore;
 mod shader_runtime;
 mod suspended;
 mod transactions;

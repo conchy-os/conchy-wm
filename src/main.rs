@@ -301,6 +301,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run(None, &mut state, |state| state.refresh_and_flush_clients())
         .unwrap();
 
+    if !cli.greeter {
+        state.niri.save_session_layout();
+    }
+
     Ok(())
 }
 

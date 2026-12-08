@@ -367,6 +367,28 @@ impl<W: LayoutElement> Workspace<W> {
         self.name = None;
     }
 
+    pub fn set_name_for_restore(&mut self, name: String) {
+        self.name = Some(name);
+    }
+
+    pub fn set_temp_name_if_unnamed(&mut self, temp_name: String) -> bool {
+        if self.name.is_none() {
+            self.name = Some(temp_name);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn unname_if_prefix(&mut self, prefix: &str) -> bool {
+        if self.name.as_deref().is_some_and(|n| n.starts_with(prefix)) {
+            self.name = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn has_windows_or_name(&self) -> bool {
         self.has_windows() || self.name.is_some()
     }
@@ -1239,6 +1261,17 @@ impl<W: LayoutElement> Workspace<W> {
             return;
         }
         self.scrolling.set_column_display(display);
+    }
+
+    pub fn set_floating_pos_fixed(&mut self, id: &W::Id, x: f64, y: f64) {
+        if self.floating.has_window(id) {
+            self.floating.move_window(
+                Some(id),
+                PositionChange::SetFixed(x),
+                PositionChange::SetFixed(y),
+                false,
+            );
+        }
     }
 
     pub fn center_column(&mut self) {

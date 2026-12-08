@@ -456,6 +456,24 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let casts = state.casts.casts.values().cloned().collect();
             Response::Casts(casts)
         }
+        Request::SaveSessionLayout => {
+            let (tx, rx) = async_channel::bounded(1);
+            ctx.event_loop.insert_idle(move |state| {
+                state.niri.save_session_layout();
+                let _ = tx.send_blocking(());
+            });
+            let _ = rx.recv().await;
+            Response::Handled
+        }
+        Request::RestoreSessionLayout { launch } => {
+            let (tx, rx) = async_channel::bounded(1);
+            ctx.event_loop.insert_idle(move |state| {
+                state.niri.restore_session_layout(launch);
+                let _ = tx.send_blocking(());
+            });
+            let _ = rx.recv().await;
+            Response::Handled
+        }
     };
 
     Ok(response)

@@ -23,7 +23,7 @@ use crate::handlers::XDG_ACTIVATION_TOKEN_TIMEOUT;
 use crate::layout::{ActivateWindow, AddWindowTarget, LayoutElement as _};
 use crate::niri::{CastTarget, ClientState, LockState, State};
 use crate::utils::transaction::Transaction;
-use crate::utils::{is_mapped, send_scale_transform};
+use crate::utils::{is_mapped, send_scale_transform, with_toplevel_role};
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped};
 
 impl CompositorHandler for State {
@@ -196,6 +196,38 @@ impl CompositorHandler for State {
                     let mapped = Mapped::new(window, rules, hook, &self.niri.config.borrow());
                     let window = mapped.window.clone();
 
+                    let (win_app_id, win_title) = with_toplevel_role(mapped.toplevel(), |r| {
+                        (r.app_id.clone(), r.title.clone())
+                    });
+                    let mut restored_info = None;
+                    let mut width = width;
+                    let mut is_full_width = is_full_width;
+                    let mut is_floating = is_floating;
+                    let mut workspace_id = workspace_id;
+
+                    if parent.is_none() {
+                        if let Some(slot) = self
+                            .niri
+                            .session_restore
+                            .claim_slot(win_app_id.as_deref(), win_title.as_deref())
+                        {
+                            let r_ws_id = self.niri.layout.ensure_restore_workspace(
+                                slot.output_name.as_deref(),
+                                slot.workspace_idx,
+                                slot.workspace_name.as_deref(),
+                            );
+                            if let Some(id) = r_ws_id {
+                                workspace_id = Some(id);
+                            }
+                            if let Some(pw) = slot.preset_width() {
+                                width = Some(pw);
+                            }
+                            is_full_width = slot.is_full_width;
+                            is_floating = slot.floating_xy.is_some();
+                            restored_info = Some((slot, r_ws_id));
+                        }
+                    }
+
                     let target = if let Some(p) = &parent {
                         // Open dialogs next to their parent window.
                         AddWindowTarget::NextTo(p)
@@ -216,6 +248,30 @@ impl CompositorHandler for State {
                         activate,
                     );
                     let output = output.cloned();
+
+                    if let Some((slot, Some(r_ws_id))) = restored_info {
+                        let sibling = self
+                            .niri
+                            .session_restore
+                            .sibling_in_same_column(r_ws_id, slot.column_idx);
+                        self.niri.session_restore.record_placed(
+                            window.clone(),
+                            r_ws_id,
+                            slot.column_idx,
+                            slot.tile_idx,
+                        );
+                        let queue_ref = &self.niri.session_restore;
+                        self.niri.layout.arrange_restored_window(
+                            r_ws_id,
+                            &window,
+                            sibling.as_ref(),
+                            slot.floating_xy,
+                            &|w| queue_ref.column_key_for(w),
+                        );
+                        if self.niri.session_restore.finish_if_empty() {
+                            self.niri.layout.finalize_restore_workspaces();
+                        }
+                    }
 
                     // The window state cannot contain Fullscreen and Maximized at once. Therefore,
                     // if the window ended up fullscreen, then we only know that it is also

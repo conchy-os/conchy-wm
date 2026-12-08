@@ -119,6 +119,13 @@ pub enum Request {
     OverviewState,
     /// Request information about screencasts.
     Casts,
+    /// Save the current session window layout snapshot immediately.
+    SaveSessionLayout,
+    /// Load saved session layout snapshot, reserve window slots, and optionally launch saved apps.
+    RestoreSessionLayout {
+        /// Launch saved commands (`Launch == false` reserves slots only for external/test launchers).
+        launch: bool,
+    },
 }
 
 /// Reply from conchy-wm to client.

@@ -5363,6 +5363,101 @@ impl<W: LayoutElement> Layout<W> {
     pub fn is_overview_open(&self) -> bool {
         self.overview_open
     }
+
+    /// Ensures the workspace slot `(output_name, target_ws_1based)` exists during session restore.
+    ///
+    /// Uses temporary `__conchy-restore-ws-*` names on leading empty workspaces so Niri's
+    /// workspace cleanup does not collapse intermediate indices before windows arrive out of order.
+    pub fn ensure_restore_workspace(
+        &mut self,
+        output_name: Option<&str>,
+        target_ws_1based: usize,
+        saved_name: Option<&str>,
+    ) -> Option<WorkspaceId> {
+        const RESTORE_WS_PREFIX: &str = "__conchy-restore-ws-";
+        let target_idx = target_ws_1based.saturating_sub(1);
+        match &mut self.monitor_set {
+            MonitorSet::Normal {
+                monitors,
+                active_monitor_idx,
+                ..
+            } => {
+                if monitors.is_empty() {
+                    return None;
+                }
+                let mon_idx = output_name
+                    .and_then(|name| monitors.iter().position(|m| m.output.name() == name))
+                    .unwrap_or(*active_monitor_idx);
+                let mon = &mut monitors[mon_idx];
+                // Count existing workspace list (trailing empty workspace stays last).
+                while mon.workspaces.len() <= target_idx + 1 {
+                    mon.add_workspace_bottom();
+                }
+                for (i, ws) in mon.workspaces.iter_mut().enumerate().take(target_idx + 1) {
+                    if i == target_idx {
+                        if let Some(real_name) = saved_name {
+                            ws.set_name_for_restore(real_name.to_string());
+                        } else if target_idx > 0 {
+                            ws.set_temp_name_if_unnamed(format!("{RESTORE_WS_PREFIX}{}", i + 1));
+                        }
+                    } else {
+                        ws.set_temp_name_if_unnamed(format!("{RESTORE_WS_PREFIX}{}", i + 1));
+                    }
+                }
+                Some(mon.workspaces[target_idx].id())
+            }
+            MonitorSet::NoOutputs { workspaces } => workspaces
+                .get(target_idx)
+                .or_else(|| workspaces.first())
+                .map(|ws| ws.id()),
+        }
+    }
+
+    /// Reorders / merges a newly placed restored window into its saved column and floating position.
+    pub fn arrange_restored_window(
+        &mut self,
+        ws_id: WorkspaceId,
+        win_id: &W::Id,
+        sibling_win_in_col: Option<&W::Id>,
+        floating_pos: Option<(f64, f64)>,
+        col_order: &dyn Fn(&W::Id) -> Option<usize>,
+    ) {
+        let Some(ws) = self.workspaces_mut().find(|w| w.id() == ws_id) else {
+            return;
+        };
+        if let Some((x, y)) = floating_pos {
+            ws.set_floating_pos_fixed(win_id, x, y);
+            return;
+        }
+        if let Some(sibling) = sibling_win_in_col {
+            let _ = ws
+                .scrolling_mut()
+                .merge_window_into_column_of(win_id, sibling);
+        }
+        ws.scrolling_mut().reorder_restored_columns(col_order);
+    }
+
+    /// Removes temporary placeholder workspace names once restore completes or times out.
+    pub fn finalize_restore_workspaces(&mut self) {
+        const RESTORE_WS_PREFIX: &str = "__conchy-restore-ws-";
+        match &mut self.monitor_set {
+            MonitorSet::Normal { monitors, .. } => {
+                for mon in monitors {
+                    for ws in &mut mon.workspaces {
+                        ws.unname_if_prefix(RESTORE_WS_PREFIX);
+                    }
+                    if mon.workspace_switch.is_none() {
+                        mon.clean_up_workspaces();
+                    }
+                }
+            }
+            MonitorSet::NoOutputs { workspaces } => {
+                for ws in workspaces {
+                    ws.unname_if_prefix(RESTORE_WS_PREFIX);
+                }
+            }
+        }
+    }
 }
 
 impl<W: LayoutElement> Default for MonitorSet<W> {

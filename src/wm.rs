@@ -467,6 +467,8 @@ pub struct Niri {
     pub ipc_server: Option<IpcServer>,
     pub ipc_outputs_changed: bool,
 
+    pub session_restore: crate::session_layout::SessionRestoreQueue,
+
     pub satellite: Option<Satellite>,
 
     pub is_software_renderer: bool,
@@ -3129,6 +3131,20 @@ impl Niri {
             )
             .unwrap();
 
+        event_loop
+            .insert_source(
+                Timer::from_duration(Duration::from_secs(
+                    crate::session_layout::AUTO_SAVE_INTERVAL_SECS,
+                )),
+                |_, _, state| {
+                    state.niri.save_session_layout();
+                    TimeoutAction::ToDuration(Duration::from_secs(
+                        crate::session_layout::AUTO_SAVE_INTERVAL_SECS,
+                    ))
+                },
+            )
+            .unwrap();
+
         drop(config_);
         let mut niri = Self {
             config,
@@ -3283,6 +3299,8 @@ impl Niri {
 
             ipc_server,
             ipc_outputs_changed: false,
+
+            session_restore: Default::default(),
 
             satellite: None,
 

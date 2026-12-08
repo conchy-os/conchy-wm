@@ -116,6 +116,14 @@ pub enum Msg {
     OverviewState,
     /// List screencasts.
     Casts,
+    /// Save the current session layout snapshot.
+    SaveSessionLayout,
+    /// Restore a previously saved session layout.
+    RestoreSessionLayout {
+        /// Launch saved commands (`false` reserves layout slots only).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        launch: bool,
+    },
     /// Send a raw JSON request to the compositor, reading from stdin.
     RawRequest,
 }

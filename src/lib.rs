@@ -22,6 +22,7 @@ pub mod render_helpers;
 pub mod rubber_band;
 #[cfg(feature = "screencast")]
 pub mod screencasting;
+pub mod session_layout;
 pub mod ui;
 pub mod utils;
 pub mod window;

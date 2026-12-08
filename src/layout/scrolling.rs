@@ -2709,6 +2709,63 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         self.columns.iter()
     }
 
+    pub fn merge_window_into_column_of(&mut self, window_id: &W::Id, sibling_id: &W::Id) -> bool {
+        let Some(src_col) = self.columns.iter().position(|c| c.contains(window_id)) else {
+            return false;
+        };
+        let Some(src_tile) = self.columns[src_col].position(window_id) else {
+            return false;
+        };
+        let Some(dst_col) = self.columns.iter().position(|c| c.contains(sibling_id)) else {
+            return false;
+        };
+        if src_col == dst_col {
+            return true;
+        }
+        let only_tile_in_src = self.columns[src_col].tiles.len() == 1;
+        let removed = self.remove_tile_by_idx(src_col, src_tile, Transaction::new(), None);
+        let adjusted_dst = if only_tile_in_src && src_col < dst_col {
+            dst_col - 1
+        } else {
+            dst_col
+        };
+        self.add_tile_to_column(adjusted_dst, None, removed.tile, false);
+        true
+    }
+
+    pub fn reorder_restored_columns(&mut self, col_order: &dyn Fn(&W::Id) -> Option<usize>) {
+        let len = self.columns.len();
+        if len < 2 {
+            return;
+        }
+        for pass in 0..len {
+            let cur_restored: Vec<(usize, usize)> = (0..len)
+                .filter_map(|idx| {
+                    let k = self.columns[idx]
+                        .tiles
+                        .iter()
+                        .filter_map(|t| col_order(t.window().id()))
+                        .min()?;
+                    Some((idx, k))
+                })
+                .collect();
+            if pass >= cur_restored.len() {
+                break;
+            }
+            let (min_pos, _) = cur_restored[pass..]
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, k))| *k)
+                .unwrap();
+            let (src_idx, _) = cur_restored[pass + min_pos];
+            let (dst_idx, _) = cur_restored[pass];
+            if src_idx != dst_idx {
+                self.active_column_idx = src_idx;
+                self.move_column_to(dst_idx);
+            }
+        }
+    }
+
     fn columns_mut(&mut self) -> impl Iterator<Item = (&mut Column<W>, f64)> + '_ {
         let offsets = self.column_main_positions(self.data.iter().copied());
         zip(&mut self.columns, offsets)
@@ -4516,6 +4573,22 @@ impl<W: LayoutElement> Column<W> {
             .iter()
             .map(Tile::window)
             .any(|win| win.id() == window)
+    }
+
+    pub fn column_tiles(&self) -> &[Tile<W>] {
+        &self.tiles
+    }
+
+    pub fn column_width(&self) -> ColumnWidth {
+        self.width
+    }
+
+    pub fn is_full_width(&self) -> bool {
+        self.is_full_width
+    }
+
+    pub fn display_mode(&self) -> ColumnDisplay {
+        self.display_mode
     }
 
     pub fn position(&self, window: &W::Id) -> Option<usize> {
