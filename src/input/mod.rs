@@ -2385,6 +2385,20 @@ impl State {
                     watcher.load_config(path);
                 }
             }
+            Action::SetGameMode(enabled) => {
+                self.niri.set_game_mode(enabled);
+                let outputs: Vec<_> = self.niri.layout.outputs().cloned().collect();
+                for output in outputs {
+                    self.niri.refresh_on_demand_vrr(&mut self.backend, &output);
+                }
+            }
+            Action::ToggleGameMode => {
+                self.niri.toggle_game_mode();
+                let outputs: Vec<_> = self.niri.layout.outputs().cloned().collect();
+                for output in outputs {
+                    self.niri.refresh_on_demand_vrr(&mut self.backend, &output);
+                }
+            }
             Action::MruConfirm => {
                 self.confirm_mru();
             }

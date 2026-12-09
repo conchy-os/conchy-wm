@@ -974,6 +974,17 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         path: Option<String>,
     },
+    /// Enable or disable Game Mode.
+    ///
+    /// When enabled, bypasses compositor animations and background blur and allows tearing and
+    /// variable refresh rate on fullscreen windows.
+    SetGameMode {
+        /// Whether Game Mode should be enabled.
+        #[cfg_attr(feature = "clap", arg(action = clap::ArgAction::Set))]
+        enabled: bool,
+    },
+    /// Toggle Game Mode on or off.
+    ToggleGameMode {},
 }
 
 /// Change in window or column size.

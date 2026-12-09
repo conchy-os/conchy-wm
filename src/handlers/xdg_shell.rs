@@ -895,6 +895,9 @@ impl XdgShellHandler for State {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.niri
+            .xdg_session_management_state
+            .on_toplevel_destroyed(surface.wl_surface(), &self.niri.layout);
         if self
             .niri
             .unmapped_windows
@@ -1295,6 +1298,9 @@ impl State {
         };
 
         trace!(surface = %toplevel.wl_surface().id(), "sending initial configure");
+        self.niri
+            .xdg_session_management_state
+            .emit_restored_for_toplevel(toplevel.wl_surface());
         toplevel.send_configure();
     }
 

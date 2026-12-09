@@ -2852,4 +2852,32 @@ binds {
         assert!(cfg.hotkey_overlay.skip_at_startup);
         assert!(cfg.animations.off);
     }
+
+    #[test]
+    fn parses_per_app_game_and_hdr_window_rule() {
+        let config = Config::parse(
+            Path::new("test.kdl"),
+            r##"
+            window-rule {
+                match app-id=r#"^(steam_app_|gamescope)"#
+                allow-tearing true
+                variable-refresh-rate true
+                hdr-direct-scanout-passthrough true
+            }
+            "##,
+        )
+        .config
+        .unwrap();
+
+        assert_eq!(config.window_rules.len(), 1);
+        let rule = &config.window_rules[0];
+        assert_eq!(rule.allow_tearing, Some(true));
+        assert_eq!(rule.variable_refresh_rate, Some(true));
+        assert_eq!(rule.hdr_direct_scanout_passthrough, Some(true));
+
+        let app_id_re = &rule.matches[0].app_id.as_ref().unwrap().0;
+        assert!(app_id_re.is_match("steam_app_1091500"));
+        assert!(app_id_re.is_match("gamescope"));
+        assert!(!app_id_re.is_match("firefox"));
+    }
 }

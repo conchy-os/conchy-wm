@@ -721,6 +721,8 @@ fn split_desktop_exec(exec: &str) -> Vec<String> {
 
 impl crate::niri::Niri {
     pub fn save_session_layout(&mut self) {
+        self.xdg_session_management_state
+            .sync_from_layout(&self.layout);
         let policy = load_restore_policy();
         if policy.mode == RestorePolicyMode::Off {
             return;

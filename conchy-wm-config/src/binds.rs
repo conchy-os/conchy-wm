@@ -387,6 +387,8 @@ pub enum Action {
     UnsetWindowUrgent(u64),
     #[knuffel(skip)]
     LoadConfigFile(#[knuffel(argument)] Option<String>),
+    SetGameMode(#[knuffel(argument)] bool),
+    ToggleGameMode,
     #[knuffel(skip)]
     MruAdvance {
         direction: MruDirection,
@@ -740,6 +742,8 @@ impl From<conchy_ipc::Action> for Action {
             conchy_ipc::Action::SetWindowUrgent { id } => Self::SetWindowUrgent(id),
             conchy_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),
             conchy_ipc::Action::LoadConfigFile { path } => Self::LoadConfigFile(path),
+            conchy_ipc::Action::SetGameMode { enabled } => Self::SetGameMode(enabled),
+            conchy_ipc::Action::ToggleGameMode {} => Self::ToggleGameMode,
         }
     }
 }

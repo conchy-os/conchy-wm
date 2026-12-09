@@ -206,7 +206,27 @@ impl CompositorHandler for State {
                     let mut workspace_id = workspace_id;
 
                     if parent.is_none() {
-                        if let Some(slot) = self
+                        if let Some(xdg_saved) = self
+                            .niri
+                            .xdg_session_management_state
+                            .take_pending_restore(surface)
+                        {
+                            let r_ws_id = xdg_saved.workspace_idx.and_then(|idx| {
+                                self.niri.layout.ensure_restore_workspace(
+                                    xdg_saved.output_name.as_deref(),
+                                    idx,
+                                    xdg_saved.workspace_name.as_deref(),
+                                )
+                            });
+                            if let Some(id) = r_ws_id {
+                                workspace_id = Some(id);
+                            }
+                            if let Some(pw) = xdg_saved.preset_width() {
+                                width = Some(pw);
+                            }
+                            is_full_width = xdg_saved.is_full_width;
+                            is_floating = xdg_saved.is_floating || xdg_saved.floating_xy.is_some();
+                        } else if let Some(slot) = self
                             .niri
                             .session_restore
                             .claim_slot(win_app_id.as_deref(), win_title.as_deref())

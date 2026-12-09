@@ -357,6 +357,8 @@ pub struct Niri {
     pub mutter_x11_interop_state: MutterX11InteropManagerState,
     pub fifo_manager_state: FifoManagerState,
     pub commit_timing_manager_state: CommitTimingManagerState,
+    pub xdg_session_management_state:
+        crate::handlers::session_management::XdgSessionManagementState,
 
     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
@@ -472,6 +474,7 @@ pub struct Niri {
     pub satellite: Option<Satellite>,
 
     pub is_software_renderer: bool,
+    pub game_mode: bool,
 
     #[cfg(feature = "screencast")]
     pub casting: Screencasting,
@@ -1821,9 +1824,19 @@ impl State {
 
         apply_software_renderer_tuning(&mut config, self.niri.is_software_renderer);
 
+        let saved_blur_off = config.blur.off;
+        let saved_animations_off = config.animations.off;
+        if self.niri.game_mode {
+            config.blur.off = true;
+            config.animations.off = true;
+        }
         self.niri.layout.update_config(&config);
         for mapped in self.niri.mapped_layer_surfaces.values_mut() {
             mapped.update_config(&config);
+        }
+        if self.niri.game_mode {
+            config.blur.off = saved_blur_off;
+            config.animations.off = saved_animations_off;
         }
 
         // Create new named workspaces.
@@ -1835,7 +1848,7 @@ impl State {
         self.niri.clock.set_rate(rate);
         self.niri
             .clock
-            .set_complete_instantly(config.animations.off);
+            .set_complete_instantly(config.animations.off || self.niri.game_mode);
 
         *CHILD_ENV.write().unwrap() = mem::take(&mut config.environment);
 
@@ -3020,6 +3033,8 @@ impl Niri {
             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
         let fifo_manager_state = FifoManagerState::new::<State>(&display_handle);
         let commit_timing_manager_state = CommitTimingManagerState::new::<State>(&display_handle);
+        let xdg_session_management_state =
+            crate::handlers::session_management::XdgSessionManagementState::new(&display_handle);
 
         #[cfg(test)]
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);
@@ -3235,6 +3250,7 @@ impl Niri {
             color_management_state,
             activation_state,
             mutter_x11_interop_state,
+            xdg_session_management_state,
             fifo_manager_state,
             commit_timing_manager_state,
             #[cfg(test)]
@@ -3305,6 +3321,7 @@ impl Niri {
             satellite: None,
 
             is_software_renderer,
+            game_mode: false,
 
             #[cfg(feature = "screencast")]
             casting: screencasting,
@@ -5458,18 +5475,26 @@ impl Niri {
         let _span = tracy_client::span!("Niri::refresh_on_demand_vrr");
 
         let name = output.user_data().get::<OutputName>().unwrap();
-        let on_demand = self
-            .config
-            .borrow()
-            .outputs
-            .find(name)
-            .is_some_and(|output| output.is_vrr_on_demand());
-        if !on_demand {
+        let output_cfg = self.config.borrow().outputs.find(name).cloned();
+        let vrr_always_on = output_cfg.as_ref().is_some_and(|o| o.is_vrr_always_on());
+        let on_demand = output_cfg.as_ref().is_some_and(|o| o.is_vrr_on_demand());
+        if vrr_always_on {
+            return;
+        }
+        let was_enabled = self
+            .output_state
+            .get(output)
+            .is_some_and(|s| s.on_demand_vrr_enabled);
+        if !on_demand && !self.game_mode && !was_enabled {
             return;
         }
 
         let current = self.layout.windows_for_output(output).any(|mapped| {
-            mapped.rules().variable_refresh_rate == Some(true) && {
+            let wants_vrr = mapped.rules().variable_refresh_rate == Some(true)
+                || (self.game_mode
+                    && mapped.is_fullscreen()
+                    && mapped.rules().variable_refresh_rate != Some(false));
+            wants_vrr && {
                 let mut visible = false;
                 mapped.window.with_surfaces(|surface, states| {
                     if !visible
@@ -5494,7 +5519,7 @@ impl Niri {
             .find(name)
             .map_or_else(TearingMode::default, |output| output.allow_tearing);
 
-        if mode == TearingMode::Never {
+        if mode == TearingMode::Never && !self.game_mode {
             return false;
         }
 
@@ -5504,7 +5529,11 @@ impl Niri {
             //
             // is_fullscreen() takes the surface state lock, so it must stay outside the
             // with_surfaces() closure below.
-            if mode == TearingMode::Fullscreen && !(mapped.is_focused() && mapped.is_fullscreen()) {
+            let is_fullscreen = mapped.is_fullscreen();
+            let is_focused_fullscreen = mapped.is_focused() && is_fullscreen;
+            if (mode == TearingMode::Fullscreen || (mode == TearingMode::Never && self.game_mode))
+                && !is_focused_fullscreen
+            {
                 return false;
             }
 
@@ -5522,6 +5551,10 @@ impl Niri {
                     .get::<TearingControlSurfaceCachedState>();
                 hint |= *state.current().presentation_hint() == PresentationHint::Async;
             });
+
+            if self.game_mode && is_fullscreen {
+                return visible && mapped.rules().allow_tearing != Some(false);
+            }
 
             match mapped.rules().allow_tearing {
                 Some(true) => visible,
@@ -7643,10 +7676,46 @@ impl Niri {
 
     pub fn effective_blur(&self) -> conchy_wm_config::Blur {
         let mut blur = self.config.borrow().blur;
-        if self.is_software_renderer {
+        if self.is_software_renderer || self.game_mode {
             blur.off = true;
         }
         blur
+    }
+
+    fn apply_runtime_render_overrides(&mut self) {
+        {
+            let mut borrowed = self.config.borrow_mut();
+            let saved_blur_off = borrowed.blur.off;
+            let saved_animations_off = borrowed.animations.off;
+            if self.is_software_renderer || self.game_mode {
+                borrowed.blur.off = true;
+                borrowed.animations.off = true;
+            }
+            self.layout.update_config(&borrowed);
+            for mapped in self.mapped_layer_surfaces.values_mut() {
+                mapped.update_config(&borrowed);
+            }
+            self.clock.set_complete_instantly(borrowed.animations.off);
+            if !self.is_software_renderer {
+                borrowed.blur.off = saved_blur_off;
+                borrowed.animations.off = saved_animations_off;
+            }
+        }
+        self.update_xray_render_elements(None);
+        self.queue_redraw_all();
+    }
+
+    pub fn set_game_mode(&mut self, enabled: bool) {
+        if self.game_mode == enabled {
+            return;
+        }
+        self.game_mode = enabled;
+        info!("game mode {}", if enabled { "enabled" } else { "disabled" });
+        self.apply_runtime_render_overrides();
+    }
+
+    pub fn toggle_game_mode(&mut self) {
+        self.set_game_mode(!self.game_mode);
     }
 
     pub fn set_software_renderer(&mut self, software: bool) {
@@ -7661,16 +7730,7 @@ impl Niri {
             let mut borrowed = self.config.borrow_mut();
             apply_software_renderer_tuning(&mut borrowed, software);
         }
-        {
-            let borrowed = self.config.borrow();
-            self.layout.update_config(&borrowed);
-            for mapped in self.mapped_layer_surfaces.values_mut() {
-                mapped.update_config(&borrowed);
-            }
-            self.clock.set_complete_instantly(borrowed.animations.off);
-        }
-        self.update_xray_render_elements(None);
-        self.queue_redraw_all();
+        self.apply_runtime_render_overrides();
     }
 
     pub fn reset_pointer_inactivity_timer(&mut self) {
@@ -7968,5 +8028,29 @@ mod software_renderer_tests {
         assert!(cfg.blur.off);
         assert!(cfg.animations.off);
         assert!(!apply_software_renderer_tuning(&mut cfg, true));
+    }
+
+    #[test]
+    fn game_mode_ipc_actions_roundtrip() {
+        let set_on = conchy_ipc::Action::SetGameMode { enabled: true };
+        let json = serde_json::to_string(&set_on).unwrap();
+        let parsed: conchy_ipc::Action = serde_json::from_str(&json).unwrap();
+        assert!(matches!(
+            parsed,
+            conchy_ipc::Action::SetGameMode { enabled: true }
+        ));
+        assert_eq!(
+            conchy_wm_config::Action::from(parsed),
+            conchy_wm_config::Action::SetGameMode(true)
+        );
+
+        let toggle = conchy_ipc::Action::ToggleGameMode {};
+        let json = serde_json::to_string(&toggle).unwrap();
+        let parsed: conchy_ipc::Action = serde_json::from_str(&json).unwrap();
+        assert!(matches!(parsed, conchy_ipc::Action::ToggleGameMode {}));
+        assert_eq!(
+            conchy_wm_config::Action::from(parsed),
+            conchy_wm_config::Action::ToggleGameMode
+        );
     }
 }
