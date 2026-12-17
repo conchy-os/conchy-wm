@@ -504,6 +504,22 @@ impl<W: LayoutElement> Workspace<W> {
         self.floating.has_window(id)
     }
 
+    /// Returns `Some(true)` if a non-floating window matches `app_id`,
+    /// `Some(false)` if only a floating window matches, or `None` if no window matches.
+    pub fn has_app_id(&self, app_id: &str) -> Option<bool> {
+        if self
+            .scrolling
+            .tiles()
+            .any(|t| t.window().has_app_id(app_id))
+        {
+            Some(true)
+        } else if self.floating.tiles().any(|t| t.window().has_app_id(app_id)) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     pub fn current_output(&self) -> Option<&Output> {
         self.output.as_ref()
     }

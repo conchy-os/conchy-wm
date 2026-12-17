@@ -235,6 +235,9 @@ pub trait LayoutElement {
     fn min_size(&self) -> Size<i32, Logical>;
     fn max_size(&self) -> Size<i32, Logical>;
     fn is_wl_surface(&self, wl_surface: &WlSurface) -> bool;
+    fn has_app_id(&self, _app_id: &str) -> bool {
+        false
+    }
     fn has_ssd(&self) -> bool;
     fn set_preferred_scale_transform(&self, scale: output::Scale, transform: Transform);
     fn output_enter(&self, output: &Output);
@@ -1592,6 +1595,66 @@ impl<W: LayoutElement> Layout<W> {
                         return;
                     }
                 }
+            }
+        }
+    }
+
+    /// Finds the best workspace containing an already-mapped window with the given `app_id`.
+    ///
+    /// Prefers workspaces with a non-floating (tiled/scrolling) window over ones with only a
+    /// floating window, and prefers active workspaces when multiple workspaces match equally.
+    pub fn find_workspace_for_app_id(
+        &self,
+        app_id: &str,
+    ) -> Option<(WorkspaceId, Option<&Output>)> {
+        if app_id.is_empty() {
+            return None;
+        }
+
+        match &self.monitor_set {
+            MonitorSet::Normal {
+                monitors,
+                active_monitor_idx,
+                ..
+            } => {
+                let mut best: Option<((bool, bool, bool), WorkspaceId, &Output)> = None;
+
+                for (mon_idx, mon) in monitors.iter().enumerate() {
+                    let is_active_mon = mon_idx == *active_monitor_idx;
+                    for (ws_idx, ws) in mon.workspaces.iter().enumerate() {
+                        let Some(is_non_floating) = ws.has_app_id(app_id) else {
+                            continue;
+                        };
+                        let is_active_ws = ws_idx == mon.active_workspace_idx;
+                        let score = (is_non_floating, is_active_mon && is_active_ws, is_active_ws);
+                        if score == (true, true, true) {
+                            return Some((ws.id(), Some(&mon.output)));
+                        }
+                        if best.is_none_or(|(best_score, _, _)| score > best_score) {
+                            best = Some((score, ws.id(), &mon.output));
+                        }
+                    }
+                }
+
+                best.map(|(_, ws_id, output)| (ws_id, Some(output)))
+            }
+            MonitorSet::NoOutputs { workspaces } => {
+                let mut best: Option<((bool, bool), WorkspaceId)> = None;
+
+                for (ws_idx, ws) in workspaces.iter().enumerate() {
+                    let Some(is_non_floating) = ws.has_app_id(app_id) else {
+                        continue;
+                    };
+                    let score = (is_non_floating, ws_idx == 0);
+                    if score == (true, true) {
+                        return Some((ws.id(), None));
+                    }
+                    if best.is_none_or(|(best_score, _)| score > best_score) {
+                        best = Some((score, ws.id()));
+                    }
+                }
+
+                best.map(|(_, ws_id)| (ws_id, None))
             }
         }
     }

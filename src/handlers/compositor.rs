@@ -192,6 +192,10 @@ impl CompositorHandler for State {
                         })
                         .map(|(mapped, _)| mapped.window.clone());
 
+                    let open_on_app_workspace = rules.open_on_app_workspace == Some(true)
+                        && rules.open_on_workspace.is_none()
+                        && rules.open_on_output.is_none();
+
                     let hook = add_mapped_toplevel_pre_commit_hook(toplevel);
                     let mapped = Mapped::new(window, rules, hook, &self.niri.config.borrow());
                     let window = mapped.window.clone();
@@ -245,6 +249,21 @@ impl CompositorHandler for State {
                             is_full_width = slot.is_full_width;
                             is_floating = slot.floating_xy.is_some();
                             restored_info = Some((slot, r_ws_id));
+                        }
+                    }
+
+                    if parent.is_none() && workspace_id.is_none() && open_on_app_workspace {
+                        if let Some(app_id) = win_app_id.as_deref() {
+                            if let Some((app_ws_id, app_output)) =
+                                self.niri.layout.find_workspace_for_app_id(app_id)
+                            {
+                                if output.is_none()
+                                    || app_output.is_none()
+                                    || output.as_ref() == app_output
+                                {
+                                    workspace_id = Some(app_ws_id);
+                                }
+                            }
                         }
                     }
 

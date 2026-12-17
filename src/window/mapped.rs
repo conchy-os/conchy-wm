@@ -956,6 +956,12 @@ impl LayoutElement for Mapped {
         self.toplevel().wl_surface() == wl_surface
     }
 
+    fn has_app_id(&self, app_id: &str) -> bool {
+        with_toplevel_role(self.toplevel(), |role| {
+            role.app_id.as_deref() == Some(app_id)
+        })
+    }
+
     fn set_preferred_scale_transform(&self, scale: output::Scale, transform: Transform) {
         self.window.with_surfaces(|surface, data| {
             send_scale_transform(surface, data, scale, transform);

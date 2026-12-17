@@ -365,6 +365,19 @@ window-rule {
     open-focused false
 }
 
+// Unity Editor: keep background progress/compilation dialogs on Unity's workspace
+// so Domain Reload / compiling never interrupts fullscreen games or videos elsewhere.
+window-rule {
+    match app-id=r#"^Unity$"#
+    open-on-app-workspace true
+}
+window-rule {
+    match app-id=r#"^Unity$"# title=r#"^(Hold on|Compiling|Importing|Opening|Reloading|Updating|Building)\b|^(Open Project|Unity)$"#
+    exclude title=r#" - Unity "#
+    open-floating true
+    open-focused false
+}
+
 // Example: block out two password managers from screen capture.
 // (This example rule is commented out with a "/-" in front.)
 /-window-rule {

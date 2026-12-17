@@ -58,6 +58,9 @@ pub struct ResolvedWindowRules {
     /// Workspace to open this window on.
     pub open_on_workspace: Option<String>,
 
+    /// Whether to open this window on the workspace where another window of the same app lives.
+    pub open_on_app_workspace: Option<bool>,
+
     /// Whether the window should open full-width.
     pub open_maximized: Option<bool>,
 
@@ -253,6 +256,10 @@ impl ResolvedWindowRules {
 
                 if let Some(x) = rule.open_on_workspace.as_deref() {
                     open_on_workspace = Some(x);
+                }
+
+                if let Some(x) = rule.open_on_app_workspace {
+                    resolved.open_on_app_workspace = Some(x);
                 }
 
                 if let Some(x) = rule.open_maximized {

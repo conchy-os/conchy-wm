@@ -40,7 +40,8 @@ use crate::layout::ActivateWindow;
 use crate::niri::{CastTarget, PopupGrabState, State};
 use crate::utils::transaction::Transaction;
 use crate::utils::{
-    get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state, ResizeEdge,
+    get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state,
+    with_toplevel_role, ResizeEdge,
 };
 use crate::window::{InitialConfigureState, ResolvedWindowRules, Unmapped, WindowRef};
 
@@ -485,6 +486,7 @@ impl XdgShellHandler for State {
                 } => {
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
+                    let mut app_ws_id = None;
                     let mon = output
                         .as_ref()
                         .and_then(|o| self.niri.layout.monitor_for_output(o))
@@ -495,6 +497,22 @@ impl XdgShellHandler for State {
                                 .parent()
                                 .and_then(|parent| self.niri.layout.find_window_and_output(&parent))
                                 .and_then(|(_win, output)| output)
+                                .and_then(|o| self.niri.layout.monitor_for_output(o))
+                                .map(|mon| (mon, true))
+                        })
+                        // If not, check if we should follow an existing window of the same app.
+                        .or_else(|| {
+                            if rules.open_on_app_workspace != Some(true)
+                                || rules.open_on_workspace.is_some()
+                                || rules.open_on_output.is_some()
+                            {
+                                return None;
+                            }
+                            let app_id = with_toplevel_role(&toplevel, |role| role.app_id.clone())?;
+                            let (ws_id, app_output) =
+                                self.niri.layout.find_workspace_for_app_id(&app_id)?;
+                            app_ws_id = Some(ws_id);
+                            app_output
                                 .and_then(|o| self.niri.layout.monitor_for_output(o))
                                 .map(|mon| (mon, true))
                         })
@@ -511,9 +529,15 @@ impl XdgShellHandler for State {
                         .map(|(mon, _)| mon.output().clone());
                     let mon = mon.map(|(mon, _)| mon);
 
-                    let ws = mon
-                        .map(|mon| mon.active_workspace_ref())
-                        .or_else(|| self.niri.layout.active_workspace());
+                    let ws = if let Some(ws_id) = app_ws_id {
+                        self.niri
+                            .layout
+                            .find_workspace_by_id(ws_id)
+                            .map(|(_, ws)| ws)
+                    } else {
+                        mon.map(|mon| mon.active_workspace_ref())
+                            .or_else(|| self.niri.layout.active_workspace())
+                    };
 
                     if let Some(ws) = ws {
                         // If the window is pending fullscreen, then this will do nothing. But
@@ -572,6 +596,7 @@ impl XdgShellHandler for State {
                 } => {
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
+                    let mut app_ws_id = None;
                     let mon = workspace_name
                         .as_deref()
                         .and_then(|name| self.niri.layout.monitor_for_workspace(name))
@@ -593,6 +618,23 @@ impl XdgShellHandler for State {
                                     .and_then(|o| self.niri.layout.monitor_for_output(o))
                                     .map(|mon| (mon, true))
                             })
+                            // If not, check if we should follow an existing window of the same app.
+                            .or_else(|| {
+                                if rules.open_on_app_workspace != Some(true)
+                                    || rules.open_on_workspace.is_some()
+                                    || rules.open_on_output.is_some()
+                                {
+                                    return None;
+                                }
+                                let app_id =
+                                    with_toplevel_role(&toplevel, |role| role.app_id.clone())?;
+                                let (ws_id, app_output) =
+                                    self.niri.layout.find_workspace_for_app_id(&app_id)?;
+                                app_ws_id = Some(ws_id);
+                                app_output
+                                    .and_then(|o| self.niri.layout.monitor_for_output(o))
+                                    .map(|mon| (mon, true))
+                            })
                             // If not, fall back to the active monitor.
                             .or_else(|| {
                                 self.niri
@@ -607,13 +649,20 @@ impl XdgShellHandler for State {
                         .map(|(mon, _)| mon.output().clone());
                     let mon = mon.map(|(mon, _)| mon);
 
-                    let ws = workspace_name
-                        .as_deref()
-                        .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
-                        .unwrap_or_else(|| {
-                            mon.map(|mon| mon.active_workspace_ref())
-                                .or_else(|| self.niri.layout.active_workspace())
-                        });
+                    let ws = if let Some(ws_id) = app_ws_id {
+                        self.niri
+                            .layout
+                            .find_workspace_by_id(ws_id)
+                            .map(|(_, ws)| ws)
+                    } else {
+                        workspace_name
+                            .as_deref()
+                            .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
+                            .unwrap_or_else(|| {
+                                mon.map(|mon| mon.active_workspace_ref())
+                                    .or_else(|| self.niri.layout.active_workspace())
+                            })
+                    };
 
                     if let Some(ws) = ws {
                         // If the window is pending fullscreen, then this will do nothing since
@@ -699,6 +748,7 @@ impl XdgShellHandler for State {
                 InitialConfigureState::Configured { rules, output, .. } => {
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
+                    let mut app_ws_id = None;
                     let mon = requested_output
                         .as_ref()
                         // If none requested, try currently configured output.
@@ -711,6 +761,22 @@ impl XdgShellHandler for State {
                                 .parent()
                                 .and_then(|parent| self.niri.layout.find_window_and_output(&parent))
                                 .and_then(|(_win, output)| output)
+                                .and_then(|o| self.niri.layout.monitor_for_output(o))
+                                .map(|mon| (mon, true))
+                        })
+                        // If not, check if we should follow an existing window of the same app.
+                        .or_else(|| {
+                            if rules.open_on_app_workspace != Some(true)
+                                || rules.open_on_workspace.is_some()
+                                || rules.open_on_output.is_some()
+                            {
+                                return None;
+                            }
+                            let app_id = with_toplevel_role(&toplevel, |role| role.app_id.clone())?;
+                            let (ws_id, app_output) =
+                                self.niri.layout.find_workspace_for_app_id(&app_id)?;
+                            app_ws_id = Some(ws_id);
+                            app_output
                                 .and_then(|o| self.niri.layout.monitor_for_output(o))
                                 .map(|mon| (mon, true))
                         })
@@ -727,9 +793,15 @@ impl XdgShellHandler for State {
                         .map(|(mon, _)| mon.output().clone());
                     let mon = mon.map(|(mon, _)| mon);
 
-                    let ws = mon
-                        .map(|mon| mon.active_workspace_ref())
-                        .or_else(|| self.niri.layout.active_workspace());
+                    let ws = if let Some(ws_id) = app_ws_id {
+                        self.niri
+                            .layout
+                            .find_workspace_by_id(ws_id)
+                            .map(|(_, ws)| ws)
+                    } else {
+                        mon.map(|mon| mon.active_workspace_ref())
+                            .or_else(|| self.niri.layout.active_workspace())
+                    };
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {
@@ -783,6 +855,7 @@ impl XdgShellHandler for State {
                 } => {
                     // Figure out the monitor following a similar logic to initial configure.
                     // FIXME: deduplicate.
+                    let mut app_ws_id = None;
                     let mon = workspace_name
                         .as_deref()
                         .and_then(|name| self.niri.layout.monitor_for_workspace(name))
@@ -804,6 +877,23 @@ impl XdgShellHandler for State {
                                     .and_then(|o| self.niri.layout.monitor_for_output(o))
                                     .map(|mon| (mon, true))
                             })
+                            // If not, check if we should follow an existing window of the same app.
+                            .or_else(|| {
+                                if rules.open_on_app_workspace != Some(true)
+                                    || rules.open_on_workspace.is_some()
+                                    || rules.open_on_output.is_some()
+                                {
+                                    return None;
+                                }
+                                let app_id =
+                                    with_toplevel_role(&toplevel, |role| role.app_id.clone())?;
+                                let (ws_id, app_output) =
+                                    self.niri.layout.find_workspace_for_app_id(&app_id)?;
+                                app_ws_id = Some(ws_id);
+                                app_output
+                                    .and_then(|o| self.niri.layout.monitor_for_output(o))
+                                    .map(|mon| (mon, true))
+                            })
                             // If not, fall back to the active monitor.
                             .or_else(|| {
                                 self.niri
@@ -818,13 +908,20 @@ impl XdgShellHandler for State {
                         .map(|(mon, _)| mon.output().clone());
                     let mon = mon.map(|(mon, _)| mon);
 
-                    let ws = workspace_name
-                        .as_deref()
-                        .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
-                        .unwrap_or_else(|| {
-                            mon.map(|mon| mon.active_workspace_ref())
-                                .or_else(|| self.niri.layout.active_workspace())
-                        });
+                    let ws = if let Some(ws_id) = app_ws_id {
+                        self.niri
+                            .layout
+                            .find_workspace_by_id(ws_id)
+                            .map(|(_, ws)| ws)
+                    } else {
+                        workspace_name
+                            .as_deref()
+                            .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
+                            .unwrap_or_else(|| {
+                                mon.map(|mon| mon.active_workspace_ref())
+                                    .or_else(|| self.niri.layout.active_workspace())
+                            })
+                    };
 
                     if let Some(ws) = ws {
                         toplevel.with_pending_state(|state| {
@@ -1199,6 +1296,23 @@ impl State {
                 .map(|mon| (mon, true))
         });
 
+        // If not, check if we should open on the workspace of an existing window of the same app.
+        let mut app_ws_id = None;
+        let mon = mon.or_else(|| {
+            if rules.open_on_app_workspace != Some(true)
+                || rules.open_on_workspace.is_some()
+                || rules.open_on_output.is_some()
+            {
+                return None;
+            }
+            let app_id = with_toplevel_role(toplevel, |role| role.app_id.clone())?;
+            let (ws_id, app_output) = self.niri.layout.find_workspace_for_app_id(&app_id)?;
+            app_ws_id = Some(ws_id);
+            app_output
+                .and_then(|o| self.niri.layout.monitor_for_output(o))
+                .map(|mon| (mon, true))
+        });
+
         // If not, use the active monitor.
         let mon = mon.or_else(|| {
             self.niri
@@ -1207,10 +1321,10 @@ impl State {
                 .map(|mon| (mon, false))
         });
 
-        // If we're following the parent, don't set the target output, so that when the window is
-        // mapped, it fetches the possibly changed parent's output again, and shows up there.
+        // If we're following the parent or an existing app window, don't pin the target output, so
+        // that when the window is mapped, it fetches the possibly changed target output again.
         let output = mon
-            .filter(|(_, parent)| !parent)
+            .filter(|(_, dynamic)| !dynamic)
             .map(|(mon, _)| mon.output().clone());
         let mon = mon.map(|(mon, _)| mon);
 
@@ -1222,14 +1336,21 @@ impl State {
         let is_floating = rules.compute_open_floating(toplevel);
 
         // Tell the surface the preferred size and bounds for its likely output.
-        let ws = rules
-            .open_on_workspace
-            .as_deref()
-            .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
-            .unwrap_or_else(|| {
-                mon.map(|mon| mon.active_workspace_ref())
-                    .or_else(|| self.niri.layout.active_workspace())
-            });
+        let ws = if let Some(ws_id) = app_ws_id {
+            self.niri
+                .layout
+                .find_workspace_by_id(ws_id)
+                .map(|(_, ws)| ws)
+        } else {
+            rules
+                .open_on_workspace
+                .as_deref()
+                .and_then(|name| mon.map(|mon| mon.find_named_workspace(name)))
+                .unwrap_or_else(|| {
+                    mon.map(|mon| mon.active_workspace_ref())
+                        .or_else(|| self.niri.layout.active_workspace())
+                })
+        };
 
         let mut is_pending_maximized = false;
         if let Some(ws) = ws {
@@ -1293,7 +1414,11 @@ impl State {
             floating_height,
             is_full_width,
             output,
-            workspace_name: ws.and_then(|w| w.name().cloned()),
+            workspace_name: if app_ws_id.is_some() {
+                None
+            } else {
+                ws.and_then(|w| w.name().cloned())
+            },
             is_pending_maximized,
         };
 

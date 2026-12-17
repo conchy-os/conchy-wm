@@ -2060,6 +2060,7 @@ binds {
                         "eDP-1",
                     ),
                     open_on_workspace: None,
+                    open_on_app_workspace: None,
                     open_maximized: Some(
                         true,
                     ),
@@ -2879,5 +2880,90 @@ binds {
         assert!(app_id_re.is_match("steam_app_1091500"));
         assert!(app_id_re.is_match("gamescope"));
         assert!(!app_id_re.is_match("firefox"));
+    }
+
+    #[test]
+    fn parses_open_on_app_workspace_window_rule() {
+        let config = Config::parse(
+            Path::new("test.kdl"),
+            r##"
+            window-rule {
+                match app-id=r#"^Unity$"#
+                open-on-app-workspace true
+            }
+            window-rule {
+                match app-id=r#"^Unity$"# title=r#"^Popup$"#
+                open-on-app-workspace false
+            }
+            "##,
+        )
+        .config
+        .unwrap();
+
+        assert_eq!(config.window_rules.len(), 2);
+        assert_eq!(config.window_rules[0].open_on_app_workspace, Some(true));
+        assert_eq!(config.window_rules[1].open_on_app_workspace, Some(false));
+    }
+
+    #[test]
+    fn default_config_unity_rules_match_dialogs_not_main_editor() {
+        let default_kdl = include_str!("../../resources/default-config.kdl");
+        let config = Config::parse(Path::new("default-config.kdl"), default_kdl)
+            .config
+            .unwrap();
+
+        let dialog_rule = config
+            .window_rules
+            .iter()
+            .find(|r| {
+                r.open_floating == Some(true)
+                    && r.open_focused == Some(false)
+                    && r.matches.iter().any(|m| {
+                        m.app_id.as_ref().is_some_and(|re| re.0.is_match("Unity"))
+                            && m.title.is_some()
+                    })
+            })
+            .expect("expected Unity dialog window-rule in default-config.kdl");
+
+        let matches_dialog = |title: &str| {
+            let matched = dialog_rule.matches.iter().any(|m| {
+                m.app_id.as_ref().is_none_or(|re| re.0.is_match("Unity"))
+                    && m.title.as_ref().is_none_or(|re| re.0.is_match(title))
+            });
+            let excluded = dialog_rule.excludes.iter().any(|m| {
+                m.app_id.as_ref().is_none_or(|re| re.0.is_match("Unity"))
+                    && m.title.as_ref().is_none_or(|re| re.0.is_match(title))
+            });
+            matched && !excluded
+        };
+
+        for dialog in [
+            "Hold on...",
+            "Hold on (busy for 00:05)...",
+            "Compiling Scripts...",
+            "Importing Assets...",
+            "Opening Scene...",
+            "Reloading Script Assemblies...",
+            "Updating...",
+            "Building Player...",
+            "Open Project",
+            "Unity",
+        ] {
+            assert!(
+                matches_dialog(dialog),
+                "should match Unity dialog: {dialog}"
+            );
+        }
+
+        for main_window in [
+            "RTKCOD - Boot - WebGL - Unity 2022.3.62f3",
+            "Building Simulator - SampleScene - WebGL - Unity 2022.3.62f3",
+            "UnityDemo - Main - Linux - Unity 6000.0",
+        ] {
+            assert!(
+                !matches_dialog(main_window),
+                "must NOT match main Unity Editor window: {main_window}"
+            );
+        }
     }
 }

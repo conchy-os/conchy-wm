@@ -894,3 +894,253 @@ post-map configures:
     let _guard = settings.bind_to_scope();
     assert_snapshot!(snapshot);
 }
+
+#[test]
+fn open_on_app_workspace_places_background_dialog_on_app_workspace_without_stealing_fullscreen_focus(
+) {
+    let config = Config::parse_mem(
+        r##"
+        window-rule {
+            match app-id=r#"^Unity$"#
+            open-on-app-workspace true
+        }
+        window-rule {
+            match app-id=r#"^Unity$"# title=r#"^Hold on"#
+            open-floating true
+            open-focused false
+        }
+        "##,
+    )
+    .unwrap();
+
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+
+    let ws1_id = f.niri().layout.active_workspace().unwrap().id();
+
+    // Open Unity main window on Workspace 1.
+    let unity_client = f.add_client();
+    let unity_main = f.client(unity_client).create_window();
+    let unity_main_surface = unity_main.surface.clone();
+    unity_main.set_app_id("Unity");
+    unity_main.set_title("MyProject - Unity");
+    unity_main.commit();
+    f.roundtrip(unity_client);
+
+    let unity_main = f.client(unity_client).window(&unity_main_surface);
+    unity_main.attach_new_buffer();
+    unity_main.ack_last_and_commit();
+    f.double_roundtrip(unity_client);
+
+    // Switch to Workspace 2 and open a fullscreen game.
+    f.niri().layout.switch_workspace_down();
+    let ws2_id = f.niri().layout.active_workspace().unwrap().id();
+    assert_ne!(ws1_id, ws2_id);
+
+    let game_client = f.add_client();
+    let game_win = f.client(game_client).create_window();
+    let game_surface = game_win.surface.clone();
+    game_win.set_app_id("game");
+    game_win.set_title("Fullscreen Game");
+    game_win.set_fullscreen(None);
+    game_win.commit();
+    f.roundtrip(game_client);
+
+    let game_win = f.client(game_client).window(&game_surface);
+    game_win.attach_new_buffer();
+    game_win.ack_last_and_commit();
+    f.double_roundtrip(game_client);
+
+    // Sanity check: game is focused and fullscreen on WS2.
+    {
+        let focused = f.niri().layout.focus().expect("game should be focused");
+        let focused_app_id = with_toplevel_role(focused.toplevel(), |r| r.app_id.clone());
+        assert_eq!(focused_app_id.as_deref(), Some("game"));
+        assert!(focused.sizing_mode().is_fullscreen());
+    }
+
+    // Unity spawns a background "Hold on..." dialog WITHOUT WM_TRANSIENT_FOR / xdg parent.
+    let dialog = f.client(unity_client).create_window();
+    let dialog_surface = dialog.surface.clone();
+    dialog.set_app_id("Unity");
+    dialog.set_title("Hold on...");
+    dialog.commit();
+    f.roundtrip(unity_client);
+
+    let dialog = f.client(unity_client).window(&dialog_surface);
+    dialog.attach_new_buffer();
+    dialog.ack_last_and_commit();
+    f.double_roundtrip(unity_client);
+
+    // Active workspace must STILL be WS2.
+    assert_eq!(f.niri().layout.active_workspace().unwrap().id(), ws2_id);
+
+    // Focused window must STILL be the fullscreen game.
+    {
+        let focused = f.niri().layout.focus().expect("game should remain focused");
+        let focused_app_id = with_toplevel_role(focused.toplevel(), |r| r.app_id.clone());
+        assert_eq!(focused_app_id.as_deref(), Some("game"));
+        assert!(focused.sizing_mode().is_fullscreen());
+    }
+
+    // The "Hold on..." dialog must be mapped on WS1 and floating.
+    let (_, ws1) = f.niri().layout.find_workspace_by_id(ws1_id).unwrap();
+    let dialog_on_ws1 = ws1
+        .windows()
+        .find(|m| with_toplevel_role(m.toplevel(), |r| r.title.as_deref() == Some("Hold on...")));
+    let dialog_on_ws1 = dialog_on_ws1.expect("dialog should be mapped on WS1");
+    assert!(ws1.is_floating(&dialog_on_ws1.window));
+
+    // And WS2 must NOT contain the dialog.
+    let (_, ws2) = f.niri().layout.find_workspace_by_id(ws2_id).unwrap();
+    assert!(!ws2.windows().any(|m| {
+        with_toplevel_role(m.toplevel(), |r| r.title.as_deref() == Some("Hold on..."))
+    }));
+}
+
+#[test]
+fn open_on_app_workspace_explicit_open_on_workspace_takes_precedence() {
+    let config = Config::parse_mem(
+        r##"
+        workspace "ws-1"
+        workspace "ws-2"
+
+        window-rule {
+            match app-id=r#"^Unity$"#
+            open-on-app-workspace true
+        }
+        window-rule {
+            match app-id=r#"^Unity$"# title=r#"^ExplicitTarget$"#
+            open-on-workspace "ws-2"
+        }
+        "##,
+    )
+    .unwrap();
+
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+
+    let ws1_id = f
+        .niri()
+        .layout
+        .find_workspace_by_name("ws-1")
+        .unwrap()
+        .1
+        .id();
+    let ws2_id = f
+        .niri()
+        .layout
+        .find_workspace_by_name("ws-2")
+        .unwrap()
+        .1
+        .id();
+
+    let id = f.add_client();
+
+    // Open main Unity window on ws-1.
+    let main_win = f.client(id).create_window();
+    let main_surface = main_win.surface.clone();
+    main_win.set_app_id("Unity");
+    main_win.set_title("Editor");
+    main_win.commit();
+    f.roundtrip(id);
+
+    let main_win = f.client(id).window(&main_surface);
+    main_win.attach_new_buffer();
+    main_win.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    // Open second Unity window with explicit open-on-workspace "ws-2".
+    let second_win = f.client(id).create_window();
+    let second_surface = second_win.surface.clone();
+    second_win.set_app_id("Unity");
+    second_win.set_title("ExplicitTarget");
+    second_win.commit();
+    f.roundtrip(id);
+
+    let second_win = f.client(id).window(&second_surface);
+    second_win.attach_new_buffer();
+    second_win.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    // Explicit open-on-workspace "ws-2" must override open-on-app-workspace true.
+    let (_, ws2) = f.niri().layout.find_workspace_by_id(ws2_id).unwrap();
+    assert!(ws2.windows().any(|m| {
+        with_toplevel_role(m.toplevel(), |r| {
+            r.title.as_deref() == Some("ExplicitTarget")
+        })
+    }));
+
+    let (_, ws1) = f.niri().layout.find_workspace_by_id(ws1_id).unwrap();
+    assert!(!ws1.windows().any(|m| {
+        with_toplevel_role(m.toplevel(), |r| {
+            r.title.as_deref() == Some("ExplicitTarget")
+        })
+    }));
+}
+
+#[test]
+fn open_on_app_workspace_false_opens_on_active_workspace() {
+    let config = Config::parse_mem(
+        r##"
+        window-rule {
+            match app-id=r#"^Unity$"#
+            open-on-app-workspace true
+        }
+        window-rule {
+            match app-id=r#"^Unity$"# title=r#"^FollowActive$"#
+            open-on-app-workspace false
+        }
+        "##,
+    )
+    .unwrap();
+
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+
+    let ws1_id = f.niri().layout.active_workspace().unwrap().id();
+
+    let id = f.add_client();
+
+    // Open main Unity window on WS1.
+    let main_win = f.client(id).create_window();
+    let main_surface = main_win.surface.clone();
+    main_win.set_app_id("Unity");
+    main_win.set_title("Editor");
+    main_win.commit();
+    f.roundtrip(id);
+
+    let main_win = f.client(id).window(&main_surface);
+    main_win.attach_new_buffer();
+    main_win.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    // Switch to WS2.
+    f.niri().layout.switch_workspace_down();
+    let ws2_id = f.niri().layout.active_workspace().unwrap().id();
+    assert_ne!(ws1_id, ws2_id);
+
+    // Open second Unity window with open-on-app-workspace false.
+    let second_win = f.client(id).create_window();
+    let second_surface = second_win.surface.clone();
+    second_win.set_app_id("Unity");
+    second_win.set_title("FollowActive");
+    second_win.commit();
+    f.roundtrip(id);
+
+    let second_win = f.client(id).window(&second_surface);
+    second_win.attach_new_buffer();
+    second_win.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    // Must open on the active workspace (WS2), not WS1.
+    let (_, ws2) = f.niri().layout.find_workspace_by_id(ws2_id).unwrap();
+    assert!(ws2.windows().any(|m| {
+        with_toplevel_role(m.toplevel(), |r| r.title.as_deref() == Some("FollowActive"))
+    }));
+
+    let (_, ws1) = f.niri().layout.find_workspace_by_id(ws1_id).unwrap();
+    assert!(!ws1.windows().any(|m| {
+        with_toplevel_role(m.toplevel(), |r| r.title.as_deref() == Some("FollowActive"))
+    }));
+}
