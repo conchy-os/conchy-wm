@@ -36,6 +36,7 @@ use smithay::input::{tablet, SeatHandler};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::Resource as _;
 use smithay::utils::{Logical, Point, Rectangle, Transform, SERIAL_COUNTER};
 use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor;
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
@@ -4270,7 +4271,21 @@ impl State {
         self.compute_absolute_location(evt, self.niri.output_for_touch())
     }
 
+    /// Returns `true` if the Wayland client owning `surface` has bound a `wl_touch` instance.
+    fn surface_supports_touch(&self, surface: &WlSurface) -> bool {
+        let Some(touch) = self.niri.seat.get_touch() else {
+            return false;
+        };
+        let Some(client) = surface.client() else {
+            return false;
+        };
+        let has_touch = touch.client_touch(&client).next().is_some();
+        has_touch
+    }
+
     fn on_touch_down<I: InputBackend>(&mut self, evt: I::TouchDownEvent) {
+        const BTN_LEFT: u32 = 0x110;
+
         let Some(handle) = self.niri.seat.get_touch() else {
             return;
         };
@@ -4278,6 +4293,12 @@ impl State {
             return;
         };
         let slot = evt.slot();
+
+        // While a primary touch slot is being emulated as a pointer click/drag, ignore
+        // secondary fingers so we never double-press BTN_LEFT or mix pointer & wl_touch state.
+        if self.niri.touch_pointer_emulation_slot.is_some() {
+            return;
+        }
 
         let serial = SERIAL_COUNTER.next_serial();
 
@@ -4288,7 +4309,7 @@ impl State {
         let mods = modifiers_from_state(mods);
         let mod_down = mods.contains(mod_key.to_modifiers());
 
-        if let Some(mru_output) = self.niri.window_mru_ui.output() {
+        let mru_handled = if let Some(mru_output) = self.niri.window_mru_ui.output() {
             if let Some((output, pos_within_output)) = self.niri.output_under(pos) {
                 if mru_output == output {
                     let id = self.niri.window_mru_ui.pointer_motion(pos_within_output);
@@ -4301,71 +4322,120 @@ impl State {
                     self.niri.cancel_mru();
                 }
             }
-        } else if !handle.is_grabbed() {
-            if self.niri.layout.is_overview_open()
-                && !mod_down
-                && under.layer.is_none()
-                && under.output.is_some()
-            {
-                let (output, pos_within_output) = self.niri.output_under(pos).unwrap();
-                let output = output.clone();
+            true
+        } else {
+            if !handle.is_grabbed() {
+                if self.niri.layout.is_overview_open()
+                    && !mod_down
+                    && under.layer.is_none()
+                    && under.output.is_some()
+                {
+                    let (output, pos_within_output) = self.niri.output_under(pos).unwrap();
+                    let output = output.clone();
 
-                let mut matched_narrow = true;
-                let mut ws = self.niri.workspace_under(false, pos);
-                if ws.is_none() {
-                    matched_narrow = false;
-                    ws = self.niri.workspace_under(true, pos);
-                }
-                let ws_id = ws.map(|(_, ws)| ws.id());
+                    let mut matched_narrow = true;
+                    let mut ws = self.niri.workspace_under(false, pos);
+                    if ws.is_none() {
+                        matched_narrow = false;
+                        ws = self.niri.workspace_under(true, pos);
+                    }
+                    let ws_id = ws.map(|(_, ws)| ws.id());
 
-                let mapped = self.niri.window_under(pos);
-                let window = mapped.map(|mapped| mapped.window.clone());
+                    let mapped = self.niri.window_under(pos);
+                    let window = mapped.map(|mapped| mapped.window.clone());
 
-                let start_data = TouchGrabStartData {
-                    focus: None,
-                    slot,
-                    location: pos,
-                };
-                let start_data = AnyStartData::Touch(start_data);
-                let start_timestamp = Duration::from_micros(evt.time().micros());
-                let grab = TouchOverviewGrab::new(
-                    start_data,
-                    start_timestamp,
-                    output,
-                    pos_within_output,
-                    ws_id,
-                    matched_narrow,
-                    window,
-                );
-                handle.set_grab(self, grab, serial);
-            } else if let Some((window, _)) = under.window {
-                self.niri.layout.activate_window(&window);
-
-                // Check if we need to start a touch move grab.
-                if mod_down {
                     let start_data = TouchGrabStartData {
                         focus: None,
                         slot,
                         location: pos,
                     };
                     let start_data = AnyStartData::Touch(start_data);
-                    if let Some(grab) = MoveGrab::new(self, start_data, window.clone(), true, None)
-                    {
-                        handle.set_grab(self, grab, serial);
+                    let start_timestamp = Duration::from_micros(evt.time().micros());
+                    let grab = TouchOverviewGrab::new(
+                        start_data,
+                        start_timestamp,
+                        output,
+                        pos_within_output,
+                        ws_id,
+                        matched_narrow,
+                        window,
+                    );
+                    handle.set_grab(self, grab, serial);
+                } else if let Some((window, _)) = under.window.clone() {
+                    self.niri.layout.activate_window(&window);
+
+                    // Check if we need to start a touch move grab.
+                    if mod_down {
+                        let start_data = TouchGrabStartData {
+                            focus: None,
+                            slot,
+                            location: pos,
+                        };
+                        let start_data = AnyStartData::Touch(start_data);
+                        if let Some(grab) =
+                            MoveGrab::new(self, start_data, window.clone(), true, None)
+                        {
+                            handle.set_grab(self, grab, serial);
+                        }
                     }
+
+                    // FIXME: granular.
+                    self.niri.queue_redraw_all();
+                } else if let Some(output) = under.output.clone() {
+                    self.niri.layout.focus_output(&output);
+
+                    // FIXME: granular.
+                    self.niri.queue_redraw_all();
                 }
-
-                // FIXME: granular.
-                self.niri.queue_redraw_all();
-            } else if let Some(output) = under.output {
-                self.niri.layout.focus_output(&output);
-
-                // FIXME: granular.
-                self.niri.queue_redraw_all();
+                self.niri
+                    .focus_layer_surface_if_on_demand(under.layer.clone());
             }
-            self.niri.focus_layer_surface_if_on_demand(under.layer);
+            false
         };
 
+        // Fallback for clients that do not bind `wl_touch` (e.g. GPUI `conchy-shell` /
+        // `conchy-files`): emulate primary pointer enter/motion + BTN_LEFT press so taps
+        // and slider drags work natively while keeping native `wl_touch` for touch-aware apps.
+        let surface_has_touch = under
+            .surface
+            .as_ref()
+            .map(|(surface, _)| self.surface_supports_touch(surface));
+        if should_emulate_touch_as_pointer(
+            mru_handled,
+            handle.is_grabbed(),
+            !self.niri.active_native_touch_slots.is_empty(),
+            surface_has_touch,
+        ) {
+            if let Some(pointer) = self.niri.seat.get_pointer() {
+                self.niri.pointer_contents.clone_from(&under);
+                pointer.motion(
+                    self,
+                    under.surface,
+                    &MotionEvent {
+                        location: pos,
+                        serial,
+                        time: evt.time(),
+                    },
+                );
+                pointer.frame(self);
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button: BTN_LEFT,
+                        state: ButtonState::Pressed,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: evt.time(),
+                    },
+                );
+                pointer.frame(self);
+                self.niri.touch_pointer_emulation_slot = Some(slot);
+                self.niri.pointer_visibility = PointerVisibility::Disabled;
+                self.niri.queue_redraw_all();
+                return;
+            }
+        }
+
+        self.niri.active_native_touch_slots.insert(slot);
         handle.down(
             self,
             under.surface,
@@ -4381,10 +4451,34 @@ impl State {
         self.niri.pointer_visibility = PointerVisibility::Disabled;
     }
     fn on_touch_up<I: InputBackend>(&mut self, evt: I::TouchUpEvent) {
+        const BTN_LEFT: u32 = 0x110;
+
         let Some(handle) = self.niri.seat.get_touch() else {
             return;
         };
         let slot = evt.slot();
+
+        if self.niri.touch_pointer_emulation_slot == Some(slot) {
+            self.niri.touch_pointer_emulation_slot = None;
+            if let Some(pointer) = self.niri.seat.get_pointer() {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button: BTN_LEFT,
+                        state: ButtonState::Released,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: evt.time(),
+                    },
+                );
+                pointer.frame(self);
+            }
+            return;
+        }
+        if !self.niri.active_native_touch_slots.remove(&slot)
+            && self.niri.touch_pointer_emulation_slot.is_some()
+        {
+            return;
+        }
 
         let serial = SERIAL_COUNTER.next_serial();
         handle.up(
@@ -4404,6 +4498,37 @@ impl State {
             return;
         };
         let slot = evt.slot();
+
+        if self.niri.touch_pointer_emulation_slot == Some(slot) {
+            if let Some(pointer) = self.niri.seat.get_pointer() {
+                let under = self.niri.contents_under(pos);
+                self.niri.pointer_contents.clone_from(&under);
+                pointer.motion(
+                    self,
+                    under.surface,
+                    &MotionEvent {
+                        location: pos,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: evt.time(),
+                    },
+                );
+                pointer.frame(self);
+
+                let is_dnd_grab = pointer
+                    .with_grab(|_, grab| Self::is_dnd_grab(grab.as_any()))
+                    .unwrap_or(false);
+                if is_dnd_grab {
+                    if let Some((output, pos_within_output)) = self.niri.output_under(pos) {
+                        let output = output.clone();
+                        self.niri.layout.dnd_update(output, pos_within_output);
+                    }
+                }
+            }
+            return;
+        }
+        if self.niri.touch_pointer_emulation_slot.is_some() {
+            return;
+        }
 
         let under = self.niri.contents_under(pos);
         handle.motion(
@@ -4428,12 +4553,35 @@ impl State {
         }
     }
     fn on_touch_frame<I: InputBackend>(&mut self, _evt: I::TouchFrameEvent) {
+        if self.niri.touch_pointer_emulation_slot.is_some()
+            && self.niri.active_native_touch_slots.is_empty()
+        {
+            return;
+        }
         let Some(handle) = self.niri.seat.get_touch() else {
             return;
         };
         handle.frame(self);
     }
-    fn on_touch_cancel<I: InputBackend>(&mut self, _evt: I::TouchCancelEvent) {
+    fn on_touch_cancel<I: InputBackend>(&mut self, evt: I::TouchCancelEvent) {
+        const BTN_LEFT: u32 = 0x110;
+
+        if self.niri.touch_pointer_emulation_slot.take().is_some() {
+            if let Some(pointer) = self.niri.seat.get_pointer() {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button: BTN_LEFT,
+                        state: ButtonState::Released,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: evt.time(),
+                    },
+                );
+                pointer.frame(self);
+            }
+        }
+        self.niri.active_native_touch_slots.clear();
+
         let Some(handle) = self.niri.seat.get_touch() else {
             return;
         };
@@ -4473,6 +4621,24 @@ impl State {
 
         grab.is::<PickWindowGrab>() || grab.is::<PickColorGrab>() || Self::is_dnd_grab(grab)
     }
+}
+
+/// Decides whether a new touch-down event should fall back to primary pointer emulation
+/// (`wl_pointer` enter/motion + `BTN_LEFT`).
+///
+/// Emulation is enabled only when no compositor grab or MRU UI handled the touch, no native
+/// `wl_touch` slots are currently active, and the surface under the finger belongs to a client
+/// that has not bound `wl_touch`.
+fn should_emulate_touch_as_pointer(
+    mru_handled: bool,
+    touch_is_grabbed: bool,
+    has_active_native_touch_slots: bool,
+    surface_has_touch: Option<bool>,
+) -> bool {
+    !mru_handled
+        && !touch_is_grabbed
+        && !has_active_native_touch_slots
+        && matches!(surface_has_touch, Some(false))
 }
 
 /// Check whether the key should be intercepted and mark intercepted
@@ -5637,5 +5803,45 @@ mod tests {
         assert_eq!(modifier_of_keysym(Keysym::Control_R), Some(Modifiers::CTRL));
         assert_eq!(modifier_of_keysym(Keysym::q), None);
         assert_eq!(modifier_of_keysym(Keysym::Escape), None);
+    }
+
+    #[test]
+    fn touch_pointer_emulation_policy() {
+        // Non-wl_touch surface with no grab/MRU/active touch -> emulate pointer.
+        assert!(should_emulate_touch_as_pointer(
+            false,
+            false,
+            false,
+            Some(false)
+        ));
+        // Native wl_touch surface (e.g. Alacritty, Firefox) -> never emulate.
+        assert!(!should_emulate_touch_as_pointer(
+            false,
+            false,
+            false,
+            Some(true)
+        ));
+        // Empty background (no surface) -> never emulate.
+        assert!(!should_emulate_touch_as_pointer(false, false, false, None));
+        // MRU handled or compositor touch grab active -> never emulate.
+        assert!(!should_emulate_touch_as_pointer(
+            true,
+            false,
+            false,
+            Some(false)
+        ));
+        assert!(!should_emulate_touch_as_pointer(
+            false,
+            true,
+            false,
+            Some(false)
+        ));
+        // Active native touch slot already in flight -> do not mix pointer emulation.
+        assert!(!should_emulate_touch_as_pointer(
+            false,
+            false,
+            true,
+            Some(false)
+        ));
     }
 }

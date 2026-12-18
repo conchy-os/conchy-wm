@@ -424,6 +424,11 @@ pub struct Niri {
     pub pointer_inside_hot_corner: bool,
     pub pointer_constraint_position_hint: Option<Point<f64, Logical>>,
     pub tablet_cursor_location: Option<Point<f64, Logical>>,
+    /// Active touch slot currently emulated as primary pointer (`BTN_LEFT`) for clients
+    /// that do not bind `wl_touch` (e.g. GPUI apps such as `conchy-shell` and `conchy-files`).
+    pub touch_pointer_emulation_slot: Option<smithay::backend::input::TouchSlot>,
+    /// Active touch slots routed natively via `wl_touch`.
+    pub active_native_touch_slots: HashSet<smithay::backend::input::TouchSlot>,
     pub gesture_swipe_3f_cumulative: Option<(f64, f64)>,
     pub overview_scroll_swipe_gesture: ScrollSwipeGesture,
     pub vertical_wheel_tracker: ScrollTracker,
@@ -3275,6 +3280,8 @@ impl Niri {
             pointer_inside_hot_corner: false,
             pointer_constraint_position_hint: None,
             tablet_cursor_location: None,
+            touch_pointer_emulation_slot: None,
+            active_native_touch_slots: HashSet::new(),
             gesture_swipe_3f_cumulative: None,
             overview_scroll_swipe_gesture: ScrollSwipeGesture::new(),
             vertical_wheel_tracker: ScrollTracker::new(120),
