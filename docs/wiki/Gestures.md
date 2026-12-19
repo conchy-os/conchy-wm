@@ -68,6 +68,17 @@ Open and close the overview with a four-finger vertical swipe.
 
 ### Touchscreen
 
+#### Scroll Shell Panels
+
+Swipe up or down with one finger to scroll pointer-only layer surfaces, such as Conchy Shell.
+Tap to click and drag horizontally to adjust sliders.
+Touch-aware applications receive native single- and two-finger touch input.
+
+#### Switch Windows and Workspaces
+
+Swipe horizontally with three fingers to focus the adjacent column and vertically to switch
+workspaces. In a vertical layout the axes are reversed. The switch occurs when the fingers lift.
+
 #### Interactive Move
 
 <sup>Since: 0.1.10</sup>

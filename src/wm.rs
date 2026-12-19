@@ -154,6 +154,7 @@ use crate::handlers::{configure_lock_surface, XDG_ACTIVATION_TOKEN_TIMEOUT};
 use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
+use crate::input::touchscreen::{TouchPointerAction, TouchscreenSwipe};
 use crate::input::{
     apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_mouse_binds,
     mods_with_tablet_stylus_binds, mods_with_wheel_binds, TabletData,
@@ -429,6 +430,8 @@ pub struct Niri {
     /// Active touch slot currently emulated as primary pointer (`BTN_LEFT`) for clients
     /// that do not bind `wl_touch` (e.g. GPUI apps such as `conchy-shell` and `conchy-files`).
     pub touch_pointer_emulation_slot: Option<smithay::backend::input::TouchSlot>,
+    pub(crate) touch_pointer_action: Option<TouchPointerAction>,
+    pub(crate) touchscreen_swipe: TouchscreenSwipe,
     /// Active touch slots routed natively via `wl_touch`.
     pub active_native_touch_slots: HashSet<smithay::backend::input::TouchSlot>,
     /// Secondary touch slots suppressed while touch-to-pointer emulation was active on down.
@@ -3328,6 +3331,8 @@ impl Niri {
             pointer_constraint_position_hint: None,
             tablet_cursor_location: None,
             touch_pointer_emulation_slot: None,
+            touch_pointer_action: None,
+            touchscreen_swipe: TouchscreenSwipe::default(),
             active_native_touch_slots: HashSet::new(),
             suppressed_touch_slots: HashSet::new(),
             gesture_swipe_3f_cumulative: None,

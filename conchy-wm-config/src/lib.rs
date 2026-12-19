@@ -2906,6 +2906,17 @@ binds {
     }
 
     #[test]
+    fn default_config_rounds_window_content_and_focus_ring() {
+        let config = Config::load_default();
+        assert!(config.window_rules.iter().any(|rule| {
+            rule.matches.is_empty()
+                && rule.excludes.is_empty()
+                && rule.geometry_corner_radius == Some(12.0.into())
+                && rule.clip_to_geometry == Some(true)
+        }));
+    }
+
+    #[test]
     fn default_config_unity_rules_match_dialogs_not_main_editor() {
         let default_kdl = include_str!("../../resources/default-config.kdl");
         let config = Config::parse(Path::new("default-config.kdl"), default_kdl)
