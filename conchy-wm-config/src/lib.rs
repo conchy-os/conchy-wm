@@ -2774,6 +2774,14 @@ binds {
                 &format!("{default_config:#?}")
             ),
             @r#"
+        -                layout: "",
+        +                layout: "us,ru",
+
+        -                options: None,
+        +                options: Some(
+        +                    "grp:win_space_toggle",
+        +                ),
+
         -            numlock: false,
         +            numlock: true,
 
