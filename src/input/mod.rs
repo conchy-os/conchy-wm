@@ -12,10 +12,10 @@ use input::event::gesture::GestureEventCoordinates as _;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
     GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _,
-    InputEvent, KeyState, KeyboardKeyEvent, Keycode, MouseButton, PointerAxisEvent,
+    InputEvent, InputTime, KeyState, KeyboardKeyEvent, Keycode, MouseButton, PointerAxisEvent,
     PointerButtonEvent, PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
     TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
-    TabletToolTipState, TouchEvent,
+    TabletToolTipState, TouchEvent, TouchSlot,
 };
 use smithay::backend::libinput::LibinputInputBackend;
 use smithay::desktop::Window;
@@ -330,8 +330,14 @@ impl State {
                 tablet_seat.clear_tools();
             }
         }
-        if device.has_capability(DeviceCapability::Touch) && self.niri.touch.is_empty() {
-            self.niri.seat.remove_touch();
+        if device.has_capability(DeviceCapability::Pointer) {
+            self.niri.pressed_pointer_buttons.clear();
+        }
+        if device.has_capability(DeviceCapability::Touch) {
+            self.cancel_touch_and_emulation(None);
+            if self.niri.touch.is_empty() {
+                self.niri.seat.remove_touch();
+            }
         }
     }
 
@@ -816,9 +822,7 @@ impl State {
             return;
         }
 
-        if let Some(touch) = self.niri.seat.get_touch() {
-            touch.cancel(self);
-        }
+        self.cancel_touch_and_emulation(None);
 
         match action {
             Action::Quit(skip_confirmation) => {
@@ -832,13 +836,15 @@ impl State {
             }
             Action::ChangeVt(vt) => {
                 self.backend.change_vt(vt);
-                // Changing VT may not deliver the key releases, so clear the state.
+                // Changing VT may not deliver the key/button releases, so clear the state.
                 self.niri.suppressed_keys.clear();
+                self.niri.pressed_pointer_buttons.clear();
             }
             Action::Suspend => {
                 self.backend.suspend();
-                // Suspend may not deliver the key releases, so clear the state.
+                // Suspend may not deliver the key/button releases, so clear the state.
                 self.niri.suppressed_keys.clear();
+                self.niri.pressed_pointer_buttons.clear();
             }
             Action::PowerOffMonitors => {
                 self.niri.deactivate_monitors(&mut self.backend);
@@ -2824,6 +2830,12 @@ impl State {
 
         let button_state = event.state();
 
+        update_pressed_pointer_buttons(
+            &mut self.niri.pressed_pointer_buttons,
+            button_code,
+            button_state,
+        );
+
         let mod_key = self.backend.mod_key(&self.niri.config.borrow());
 
         // Ignore release events for mouse clicks that triggered a bind.
@@ -4289,16 +4301,22 @@ impl State {
         let Some(handle) = self.niri.seat.get_touch() else {
             return;
         };
+        let slot = evt.slot();
+
+        // While a primary touch slot is being emulated as a pointer click/drag, suppress
+        // secondary fingers so we never double-press BTN_LEFT, mix pointer & wl_touch state,
+        // or send orphaned wl_touch motion/up if the primary finger lifts first.
+        if suppress_secondary_touch_down(
+            self.niri.touch_pointer_emulation_slot,
+            &mut self.niri.suppressed_touch_slots,
+            slot,
+        ) {
+            return;
+        }
+
         let Some(pos) = self.compute_touch_location(&evt) else {
             return;
         };
-        let slot = evt.slot();
-
-        // While a primary touch slot is being emulated as a pointer click/drag, ignore
-        // secondary fingers so we never double-press BTN_LEFT or mix pointer & wl_touch state.
-        if self.niri.touch_pointer_emulation_slot.is_some() {
-            return;
-        }
 
         let serial = SERIAL_COUNTER.next_serial();
 
@@ -4396,6 +4414,9 @@ impl State {
         // Fallback for clients that do not bind `wl_touch` (e.g. GPUI `conchy-shell` /
         // `conchy-files`): emulate primary pointer enter/motion + BTN_LEFT press so taps
         // and slider drags work natively while keeping native `wl_touch` for touch-aware apps.
+        let pointer = self.niri.seat.get_pointer();
+        let pointer_is_grabbed = pointer.as_ref().is_some_and(|p| p.is_grabbed());
+        let has_pressed_pointer_buttons = !self.niri.pressed_pointer_buttons.is_empty();
         let surface_has_touch = under
             .surface
             .as_ref()
@@ -4403,10 +4424,12 @@ impl State {
         if should_emulate_touch_as_pointer(
             mru_handled,
             handle.is_grabbed(),
+            pointer_is_grabbed,
+            has_pressed_pointer_buttons,
             !self.niri.active_native_touch_slots.is_empty(),
             surface_has_touch,
         ) {
-            if let Some(pointer) = self.niri.seat.get_pointer() {
+            if let Some(pointer) = pointer {
                 self.niri.pointer_contents.clone_from(&under);
                 pointer.motion(
                     self,
@@ -4458,26 +4481,29 @@ impl State {
         };
         let slot = evt.slot();
 
-        if self.niri.touch_pointer_emulation_slot == Some(slot) {
-            self.niri.touch_pointer_emulation_slot = None;
-            if let Some(pointer) = self.niri.seat.get_pointer() {
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button: BTN_LEFT,
-                        state: ButtonState::Released,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: evt.time(),
-                    },
-                );
-                pointer.frame(self);
+        match route_touch_up(
+            &mut self.niri.touch_pointer_emulation_slot,
+            &mut self.niri.active_native_touch_slots,
+            &mut self.niri.suppressed_touch_slots,
+            slot,
+        ) {
+            TouchSlotRoute::EmulatedPointer => {
+                if let Some(pointer) = self.niri.seat.get_pointer() {
+                    pointer.button(
+                        self,
+                        &ButtonEvent {
+                            button: BTN_LEFT,
+                            state: ButtonState::Released,
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: evt.time(),
+                        },
+                    );
+                    pointer.frame(self);
+                }
+                return;
             }
-            return;
-        }
-        if !self.niri.active_native_touch_slots.remove(&slot)
-            && self.niri.touch_pointer_emulation_slot.is_some()
-        {
-            return;
+            TouchSlotRoute::Suppress => return,
+            TouchSlotRoute::NativeTouch => {}
         }
 
         let serial = SERIAL_COUNTER.next_serial();
@@ -4494,12 +4520,22 @@ impl State {
         let Some(handle) = self.niri.seat.get_touch() else {
             return;
         };
+        let slot = evt.slot();
+
+        let route = route_touch_motion(
+            self.niri.touch_pointer_emulation_slot,
+            &self.niri.suppressed_touch_slots,
+            slot,
+        );
+        if route == TouchSlotRoute::Suppress {
+            return;
+        }
+
         let Some(pos) = self.compute_touch_location(&evt) else {
             return;
         };
-        let slot = evt.slot();
 
-        if self.niri.touch_pointer_emulation_slot == Some(slot) {
+        if route == TouchSlotRoute::EmulatedPointer {
             if let Some(pointer) = self.niri.seat.get_pointer() {
                 let under = self.niri.contents_under(pos);
                 self.niri.pointer_contents.clone_from(&under);
@@ -4526,9 +4562,6 @@ impl State {
             }
             return;
         }
-        if self.niri.touch_pointer_emulation_slot.is_some() {
-            return;
-        }
 
         let under = self.niri.contents_under(pos);
         handle.motion(
@@ -4553,9 +4586,11 @@ impl State {
         }
     }
     fn on_touch_frame<I: InputBackend>(&mut self, _evt: I::TouchFrameEvent) {
-        if self.niri.touch_pointer_emulation_slot.is_some()
-            && self.niri.active_native_touch_slots.is_empty()
-        {
+        if should_suppress_touch_frame(
+            self.niri.touch_pointer_emulation_slot,
+            &self.niri.active_native_touch_slots,
+            &self.niri.suppressed_touch_slots,
+        ) {
             return;
         }
         let Some(handle) = self.niri.seat.get_touch() else {
@@ -4564,28 +4599,39 @@ impl State {
         handle.frame(self);
     }
     fn on_touch_cancel<I: InputBackend>(&mut self, evt: I::TouchCancelEvent) {
+        self.cancel_touch_and_emulation(Some(evt.time()));
+    }
+
+    /// Cancels active `wl_touch` sequences and releases any in-flight touch-to-pointer
+    /// (`BTN_LEFT`) emulation so pointer buttons and touch slot sets never wedge.
+    pub fn cancel_touch_and_emulation(&mut self, time: Option<InputTime>) {
         const BTN_LEFT: u32 = 0x110;
 
-        if self.niri.touch_pointer_emulation_slot.take().is_some() {
+        if reset_touch_emulation_state(
+            &mut self.niri.touch_pointer_emulation_slot,
+            &mut self.niri.active_native_touch_slots,
+            &mut self.niri.suppressed_touch_slots,
+        ) {
             if let Some(pointer) = self.niri.seat.get_pointer() {
+                let time = time.unwrap_or_else(|| {
+                    InputTime::from_millis(get_monotonic_time().as_millis() as u32)
+                });
                 pointer.button(
                     self,
                     &ButtonEvent {
                         button: BTN_LEFT,
                         state: ButtonState::Released,
                         serial: SERIAL_COUNTER.next_serial(),
-                        time: evt.time(),
+                        time,
                     },
                 );
                 pointer.frame(self);
             }
         }
-        self.niri.active_native_touch_slots.clear();
 
-        let Some(handle) = self.niri.seat.get_touch() else {
-            return;
-        };
-        handle.cancel(self);
+        if let Some(handle) = self.niri.seat.get_touch() {
+            handle.cancel(self);
+        }
     }
 
     fn on_switch_toggle<I: InputBackend>(&mut self, evt: I::SwitchToggleEvent) {
@@ -4623,20 +4669,116 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TouchSlotRoute {
+    EmulatedPointer,
+    Suppress,
+    NativeTouch,
+}
+
+fn update_pressed_pointer_buttons(
+    pressed_pointer_buttons: &mut HashSet<u32>,
+    button_code: u32,
+    state: ButtonState,
+) {
+    match state {
+        ButtonState::Pressed => {
+            pressed_pointer_buttons.insert(button_code);
+        }
+        ButtonState::Released => {
+            pressed_pointer_buttons.remove(&button_code);
+        }
+    }
+}
+
+/// Suppresses secondary touch-down slots while primary touch-to-pointer emulation is active so
+/// subsequent `motion`/`up` events for those slots can never leak to `wl_touch`.
+fn suppress_secondary_touch_down(
+    emulation_slot: Option<TouchSlot>,
+    suppressed_touch_slots: &mut HashSet<TouchSlot>,
+    slot: TouchSlot,
+) -> bool {
+    if emulation_slot.is_some() {
+        suppressed_touch_slots.insert(slot);
+        return true;
+    }
+    suppressed_touch_slots.remove(&slot);
+    false
+}
+
+fn route_touch_motion(
+    emulation_slot: Option<TouchSlot>,
+    suppressed_touch_slots: &HashSet<TouchSlot>,
+    slot: TouchSlot,
+) -> TouchSlotRoute {
+    if emulation_slot == Some(slot) {
+        TouchSlotRoute::EmulatedPointer
+    } else if suppressed_touch_slots.contains(&slot) || emulation_slot.is_some() {
+        TouchSlotRoute::Suppress
+    } else {
+        TouchSlotRoute::NativeTouch
+    }
+}
+
+fn route_touch_up(
+    emulation_slot: &mut Option<TouchSlot>,
+    active_native_touch_slots: &mut HashSet<TouchSlot>,
+    suppressed_touch_slots: &mut HashSet<TouchSlot>,
+    slot: TouchSlot,
+) -> TouchSlotRoute {
+    if *emulation_slot == Some(slot) {
+        *emulation_slot = None;
+        return TouchSlotRoute::EmulatedPointer;
+    }
+    if suppressed_touch_slots.remove(&slot) {
+        return TouchSlotRoute::Suppress;
+    }
+    if !active_native_touch_slots.remove(&slot) && emulation_slot.is_some() {
+        return TouchSlotRoute::Suppress;
+    }
+    TouchSlotRoute::NativeTouch
+}
+
+fn should_suppress_touch_frame(
+    emulation_slot: Option<TouchSlot>,
+    active_native_touch_slots: &HashSet<TouchSlot>,
+    suppressed_touch_slots: &HashSet<TouchSlot>,
+) -> bool {
+    active_native_touch_slots.is_empty()
+        && (emulation_slot.is_some() || !suppressed_touch_slots.is_empty())
+}
+
+/// Clears all touch emulation and native/suppressed slot tracking, returning `true` when an
+/// emulated `BTN_LEFT` press was active and must be released.
+fn reset_touch_emulation_state(
+    emulation_slot: &mut Option<TouchSlot>,
+    active_native_touch_slots: &mut HashSet<TouchSlot>,
+    suppressed_touch_slots: &mut HashSet<TouchSlot>,
+) -> bool {
+    let had_emulation = emulation_slot.take().is_some();
+    active_native_touch_slots.clear();
+    suppressed_touch_slots.clear();
+    had_emulation
+}
+
 /// Decides whether a new touch-down event should fall back to primary pointer emulation
 /// (`wl_pointer` enter/motion + `BTN_LEFT`).
 ///
-/// Emulation is enabled only when no compositor grab or MRU UI handled the touch, no native
-/// `wl_touch` slots are currently active, and the surface under the finger belongs to a client
-/// that has not bound `wl_touch`.
+/// Emulation is enabled only when no compositor grab, MRU UI, active pointer grab, held physical
+/// mouse button, or active native `wl_touch` slot is in flight, and the surface under the finger
+/// belongs to a client that has not bound `wl_touch`.
 fn should_emulate_touch_as_pointer(
     mru_handled: bool,
     touch_is_grabbed: bool,
+    pointer_is_grabbed: bool,
+    has_pressed_pointer_buttons: bool,
     has_active_native_touch_slots: bool,
     surface_has_touch: Option<bool>,
 ) -> bool {
     !mru_handled
         && !touch_is_grabbed
+        && !pointer_is_grabbed
+        && !has_pressed_pointer_buttons
         && !has_active_native_touch_slots
         && matches!(surface_has_touch, Some(false))
 }
@@ -5807,8 +5949,10 @@ mod tests {
 
     #[test]
     fn touch_pointer_emulation_policy() {
-        // Non-wl_touch surface with no grab/MRU/active touch -> emulate pointer.
+        // Non-wl_touch surface with no grab/MRU/pointer button/active touch -> emulate pointer.
         assert!(should_emulate_touch_as_pointer(
+            false,
+            false,
             false,
             false,
             false,
@@ -5819,18 +5963,44 @@ mod tests {
             false,
             false,
             false,
+            false,
+            false,
             Some(true)
         ));
         // Empty background (no surface) -> never emulate.
-        assert!(!should_emulate_touch_as_pointer(false, false, false, None));
+        assert!(!should_emulate_touch_as_pointer(
+            false, false, false, false, false, None
+        ));
         // MRU handled or compositor touch grab active -> never emulate.
         assert!(!should_emulate_touch_as_pointer(
             true,
             false,
             false,
+            false,
+            false,
             Some(false)
         ));
         assert!(!should_emulate_touch_as_pointer(
+            false,
+            true,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
+        // Active pointer grab (MoveGrab/ResizeGrab/PickColorGrab/popup) -> never collide.
+        assert!(!should_emulate_touch_as_pointer(
+            false,
+            false,
+            true,
+            false,
+            false,
+            Some(false)
+        ));
+        // Physical mouse button currently pressed -> never collide.
+        assert!(!should_emulate_touch_as_pointer(
+            false,
+            false,
             false,
             true,
             false,
@@ -5840,7 +6010,173 @@ mod tests {
         assert!(!should_emulate_touch_as_pointer(
             false,
             false,
+            false,
+            false,
             true,
+            Some(false)
+        ));
+    }
+
+    #[test]
+    fn secondary_touch_slot_stays_suppressed_after_primary_lifts_first() {
+        let slot0 = TouchSlot::from(Some(0));
+        let slot1 = TouchSlot::from(Some(1));
+        let mut emulation_slot = Some(slot0);
+        let mut active_native = HashSet::new();
+        let mut suppressed = HashSet::new();
+
+        // Finger 1 touches down while finger 0 is emulating BTN_LEFT -> suppressed (no wl_touch.down).
+        assert!(suppress_secondary_touch_down(
+            emulation_slot,
+            &mut suppressed,
+            slot1
+        ));
+        assert!(suppressed.contains(&slot1));
+        assert_eq!(
+            route_touch_motion(emulation_slot, &suppressed, slot1),
+            TouchSlotRoute::Suppress
+        );
+        assert_eq!(
+            route_touch_motion(emulation_slot, &suppressed, slot0),
+            TouchSlotRoute::EmulatedPointer
+        );
+
+        // Finger 0 lifts FIRST -> emulation ends, BTN_LEFT released.
+        assert_eq!(
+            route_touch_up(
+                &mut emulation_slot,
+                &mut active_native,
+                &mut suppressed,
+                slot0
+            ),
+            TouchSlotRoute::EmulatedPointer
+        );
+        assert!(emulation_slot.is_none());
+
+        // Finger 1 is STILL down and never received wl_touch.down: its motion, frame, and up
+        // must remain suppressed rather than leaking orphaned wl_touch events.
+        assert!(should_suppress_touch_frame(
+            emulation_slot,
+            &active_native,
+            &suppressed
+        ));
+        assert_eq!(
+            route_touch_motion(emulation_slot, &suppressed, slot1),
+            TouchSlotRoute::Suppress
+        );
+        assert_eq!(
+            route_touch_up(
+                &mut emulation_slot,
+                &mut active_native,
+                &mut suppressed,
+                slot1
+            ),
+            TouchSlotRoute::Suppress
+        );
+        assert!(suppressed.is_empty());
+
+        // A subsequent fresh native touch on slot 1 routes normally.
+        assert!(!suppress_secondary_touch_down(
+            emulation_slot,
+            &mut suppressed,
+            slot1
+        ));
+        active_native.insert(slot1);
+        assert_eq!(
+            route_touch_motion(emulation_slot, &suppressed, slot1),
+            TouchSlotRoute::NativeTouch
+        );
+        assert!(!should_suppress_touch_frame(
+            emulation_slot,
+            &active_native,
+            &suppressed
+        ));
+        assert_eq!(
+            route_touch_up(
+                &mut emulation_slot,
+                &mut active_native,
+                &mut suppressed,
+                slot1
+            ),
+            TouchSlotRoute::NativeTouch
+        );
+        assert!(active_native.is_empty());
+    }
+
+    #[test]
+    fn cancel_resets_emulation_native_and_suppressed_touch_state() {
+        let slot0 = TouchSlot::from(Some(0));
+        let slot1 = TouchSlot::from(Some(1));
+        let slot2 = TouchSlot::from(Some(2));
+
+        let mut emulation_slot = Some(slot0);
+        let mut active_native = HashSet::from([slot2]);
+        let mut suppressed = HashSet::from([slot1]);
+
+        // Cancel reports that emulated BTN_LEFT must be released and clears all slot sets.
+        assert!(reset_touch_emulation_state(
+            &mut emulation_slot,
+            &mut active_native,
+            &mut suppressed
+        ));
+        assert!(emulation_slot.is_none());
+        assert!(active_native.is_empty());
+        assert!(suppressed.is_empty());
+
+        // Repeating cancel when idle does NOT release BTN_LEFT again.
+        assert!(!reset_touch_emulation_state(
+            &mut emulation_slot,
+            &mut active_native,
+            &mut suppressed
+        ));
+    }
+
+    #[test]
+    fn physical_pointer_button_tracking_blocks_touch_emulation() {
+        const BTN_LEFT: u32 = 0x110;
+        const BTN_RIGHT: u32 = 0x111;
+
+        let mut pressed = HashSet::new();
+        assert!(should_emulate_touch_as_pointer(
+            false,
+            false,
+            false,
+            !pressed.is_empty(),
+            false,
+            Some(false)
+        ));
+
+        update_pressed_pointer_buttons(&mut pressed, BTN_LEFT, ButtonState::Pressed);
+        update_pressed_pointer_buttons(&mut pressed, BTN_RIGHT, ButtonState::Pressed);
+        assert!(!should_emulate_touch_as_pointer(
+            false,
+            false,
+            false,
+            !pressed.is_empty(),
+            false,
+            Some(false)
+        ));
+
+        // Releasing one button while another is still held keeps emulation disabled.
+        update_pressed_pointer_buttons(&mut pressed, BTN_LEFT, ButtonState::Released);
+        assert!(!should_emulate_touch_as_pointer(
+            false,
+            false,
+            false,
+            !pressed.is_empty(),
+            false,
+            Some(false)
+        ));
+
+        // Releasing the last button restores touch emulation eligibility.
+        update_pressed_pointer_buttons(&mut pressed, BTN_RIGHT, ButtonState::Released);
+        assert!(pressed.is_empty());
+        assert!(should_emulate_touch_as_pointer(
+            false,
+            false,
+            false,
+            !pressed.is_empty(),
+            false,
             Some(false)
         ));
     }

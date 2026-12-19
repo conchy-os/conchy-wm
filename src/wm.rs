@@ -374,6 +374,8 @@ pub struct Niri {
     pub suppressed_keys: HashSet<Keycode>,
     /// Button codes of the mouse buttons to suppress.
     pub suppressed_buttons: HashSet<u32>,
+    /// Physical pointer buttons currently held down.
+    pub pressed_pointer_buttons: HashSet<u32>,
     /// Modifiers held down on their own since the last key or pointer input, waiting to be
     /// released for a `Super { ... }` style bind.
     pub modifier_tap: Option<Modifiers>,
@@ -429,6 +431,11 @@ pub struct Niri {
     pub touch_pointer_emulation_slot: Option<smithay::backend::input::TouchSlot>,
     /// Active touch slots routed natively via `wl_touch`.
     pub active_native_touch_slots: HashSet<smithay::backend::input::TouchSlot>,
+    /// Secondary touch slots suppressed while touch-to-pointer emulation was active on down.
+    ///
+    /// Suppressed slots never received `wl_touch.down`, so their subsequent `motion`/`up`
+    /// events must stay suppressed even if the primary emulated slot lifts first.
+    pub suppressed_touch_slots: HashSet<smithay::backend::input::TouchSlot>,
     pub gesture_swipe_3f_cumulative: Option<(f64, f64)>,
     pub overview_scroll_swipe_gesture: ScrollSwipeGesture,
     pub vertical_wheel_tracker: ScrollTracker,
@@ -507,6 +514,30 @@ impl PointerVisibility {
     pub fn is_visible(&self) -> bool {
         matches!(self, Self::Visible)
     }
+}
+
+/// Returns `true` when pointer contents should be cleared to `PointContents::default()`
+/// (emitting `wl_pointer.leave`) because the pointer is disabled.
+///
+/// While touch-to-pointer emulation holds `BTN_LEFT` pressed, `PointerVisibility::Disabled`
+/// must NOT clear pointer contents and send a mid-press `wl_pointer.leave`.
+pub(crate) fn should_clear_pointer_contents(
+    visibility: PointerVisibility,
+    touch_pointer_emulation_active: bool,
+) -> bool {
+    !touch_pointer_emulation_active && matches!(visibility, PointerVisibility::Disabled)
+}
+
+/// Returns `true` when a non-visible pointer whose underlying contents changed should
+/// transition to `PointerVisibility::Disabled` and clear contents to `PointContents::default()`.
+///
+/// Skipped while touch-to-pointer emulation is active so an emulated drag/press keeps its
+/// live surface focus.
+pub(crate) fn should_disable_hidden_pointer_on_content_change(
+    visibility: PointerVisibility,
+    touch_pointer_emulation_active: bool,
+) -> bool {
+    !touch_pointer_emulation_active && !visibility.is_visible()
 }
 
 #[derive(Debug)]
@@ -1218,13 +1249,22 @@ impl State {
     }
 
     pub fn move_cursor(&mut self, location: Point<f64, Logical>) {
-        let mut under = match self.niri.pointer_visibility {
-            PointerVisibility::Disabled => PointContents::default(),
-            _ => self.niri.contents_under(location),
+        let touch_emulation_active = self.niri.touch_pointer_emulation_slot.is_some();
+        let mut under = if should_clear_pointer_contents(
+            self.niri.pointer_visibility,
+            touch_emulation_active,
+        ) {
+            PointContents::default()
+        } else {
+            self.niri.contents_under(location)
         };
 
         // Disable the hidden pointer if the contents underneath have changed.
-        if !self.niri.pointer_visibility.is_visible() && self.niri.pointer_contents != under {
+        if should_disable_hidden_pointer_on_content_change(
+            self.niri.pointer_visibility,
+            touch_emulation_active,
+        ) && self.niri.pointer_contents != under
+        {
             self.niri.pointer_visibility = PointerVisibility::Disabled;
 
             // When setting PointerVisibility::Hidden together with pointer contents changing,
@@ -1438,9 +1478,14 @@ impl State {
 
         let pointer = &self.niri.seat.get_pointer().unwrap();
         let location = pointer.current_location();
-        let mut under = match self.niri.pointer_visibility {
-            PointerVisibility::Disabled => PointContents::default(),
-            _ => self.niri.contents_under(location),
+        let touch_emulation_active = self.niri.touch_pointer_emulation_slot.is_some();
+        let mut under = if should_clear_pointer_contents(
+            self.niri.pointer_visibility,
+            touch_emulation_active,
+        ) {
+            PointContents::default()
+        } else {
+            self.niri.contents_under(location)
         };
 
         // We're not changing the global cursor location here, so if the contents did not change,
@@ -1450,7 +1495,10 @@ impl State {
         }
 
         // Disable the hidden pointer if the contents underneath have changed.
-        if !self.niri.pointer_visibility.is_visible() {
+        if should_disable_hidden_pointer_on_content_change(
+            self.niri.pointer_visibility,
+            touch_emulation_active,
+        ) {
             self.niri.pointer_visibility = PointerVisibility::Disabled;
 
             // When setting PointerVisibility::Hidden together with pointer contents changing,
@@ -2195,9 +2243,7 @@ impl State {
 
         self.niri.reposition_outputs(None);
 
-        if let Some(touch) = self.niri.seat.get_touch() {
-            touch.cancel(self);
-        }
+        self.cancel_touch_and_emulation(None);
 
         let config = self.niri.config.borrow().outputs.clone();
         self.niri.output_management_state.on_config_changed(config);
@@ -3244,6 +3290,7 @@ impl Niri {
             popup_grab: None,
             suppressed_keys: HashSet::new(),
             suppressed_buttons: HashSet::new(),
+            pressed_pointer_buttons: HashSet::new(),
             modifier_tap: None,
             bind_cooldown_timers: HashMap::new(),
             bind_repeat_timer: Option::default(),
@@ -3282,6 +3329,7 @@ impl Niri {
             tablet_cursor_location: None,
             touch_pointer_emulation_slot: None,
             active_native_touch_slots: HashSet::new(),
+            suppressed_touch_slots: HashSet::new(),
             gesture_swipe_3f_cumulative: None,
             overview_scroll_swipe_gesture: ScrollSwipeGesture::new(),
             vertical_wheel_tracker: ScrollTracker::new(120),
@@ -8059,5 +8107,46 @@ mod software_renderer_tests {
             conchy_wm_config::Action::from(parsed),
             conchy_wm_config::Action::ToggleGameMode
         );
+    }
+
+    #[test]
+    fn pointer_contents_preserved_during_touch_pointer_emulation() {
+        // Without touch emulation, Disabled clears contents (sending wl_pointer.leave) and
+        // non-visible states clear on content change.
+        assert!(!should_clear_pointer_contents(
+            PointerVisibility::Visible,
+            false
+        ));
+        assert!(!should_clear_pointer_contents(
+            PointerVisibility::Hidden,
+            false
+        ));
+        assert!(should_clear_pointer_contents(
+            PointerVisibility::Disabled,
+            false
+        ));
+        assert!(!should_disable_hidden_pointer_on_content_change(
+            PointerVisibility::Visible,
+            false
+        ));
+        assert!(should_disable_hidden_pointer_on_content_change(
+            PointerVisibility::Hidden,
+            false
+        ));
+        assert!(should_disable_hidden_pointer_on_content_change(
+            PointerVisibility::Disabled,
+            false
+        ));
+
+        // While touch-to-pointer emulation is active (BTN_LEFT held), Disabled/Hidden must
+        // NEVER clear contents or emit a mid-press wl_pointer.leave.
+        for vis in [
+            PointerVisibility::Visible,
+            PointerVisibility::Hidden,
+            PointerVisibility::Disabled,
+        ] {
+            assert!(!should_clear_pointer_contents(vis, true));
+            assert!(!should_disable_hidden_pointer_on_content_change(vis, true));
+        }
     }
 }
