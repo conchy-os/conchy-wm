@@ -704,6 +704,3 @@ window-rule {
         off
     }
 }
-
-// The shell publishes the current accent. Explicit user settings still win.
-include "~/.config/conchy/frame.kdl" optional=true
