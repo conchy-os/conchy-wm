@@ -413,8 +413,8 @@ binds {
     Mod+Shift+Slash { show-hotkey-overlay; }
 
     // Suggested binds for running programs: terminal, app launcher, screen locker.
-    Mod+T hotkey-overlay-title="Open a Terminal: alacritty" { spawn "alacritty"; }
-    Mod+Return hotkey-overlay-title="Open a Terminal: alacritty" { spawn "alacritty"; }
+    Mod+T hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
+    Mod+Return hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
     Mod+D hotkey-overlay-title="Open the Launcher: conchy-shell" { spawn "conchy-shell" "toggle-launcher"; }
     Mod+E hotkey-overlay-title="Open File Manager: conchy-files" { spawn "conchy-files"; }
     Mod+Shift+S hotkey-overlay-title="Take a Screenshot: conchy-shot" { spawn "conchy-shot"; }
