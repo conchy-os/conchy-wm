@@ -2673,6 +2673,12 @@ impl State {
             }
         }
 
+        if !pointer.is_grabbed() && !self.niri.game_mode && !self.niri.is_locked() {
+            self.niri
+                .cursor_manager
+                .track_motion(new_pos - pos, self.niri.start_time.elapsed());
+        }
+
         self.niri.handle_focus_follows_mouse(&under);
 
         self.niri.pointer_contents.clone_from(&under);
@@ -2765,6 +2771,13 @@ impl State {
 
         let under = self.niri.contents_under(pos);
 
+        if !pointer.is_grabbed() && !self.niri.game_mode && !self.niri.is_locked() {
+            self.niri.cursor_manager.track_motion(
+                pos - pointer.current_location(),
+                self.niri.start_time.elapsed(),
+            );
+        }
+
         self.niri.handle_focus_follows_mouse(&under);
 
         self.niri.pointer_contents.clone_from(&under);
@@ -2823,6 +2836,8 @@ impl State {
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+        self.niri.cursor_manager.reset_shake();
+        self.niri.queue_redraw_all();
         let pointer = self.niri.seat.get_pointer().unwrap();
 
         let serial = SERIAL_COUNTER.next_serial();

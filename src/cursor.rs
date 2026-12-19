@@ -1,3 +1,5 @@
+mod shake;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
@@ -21,6 +23,7 @@ static FALLBACK_CURSOR_DATA: &[u8] = include_bytes!("../resources/cursor.rgba");
 type XCursorCache = HashMap<(CursorIcon, i32), Option<Rc<XCursor>>>;
 
 pub struct CursorManager {
+    shake: shake::Shake,
     theme: CursorTheme,
     size: u8,
     current_cursor: CursorImageStatus,
@@ -34,11 +37,28 @@ impl CursorManager {
         let theme = CursorTheme::load(theme);
 
         Self {
+            shake: Default::default(),
             theme,
             size,
             current_cursor: CursorImageStatus::default_named(),
             named_cursor_cache: Default::default(),
         }
+    }
+
+    pub fn track_motion(&mut self, delta: Point<f64, Logical>, now: std::time::Duration) {
+        self.shake.motion(delta.x, delta.y, now);
+    }
+
+    pub fn reset_shake(&mut self) {
+        self.shake = Default::default();
+    }
+
+    pub fn shake_zoom(&self, now: std::time::Duration) -> f64 {
+        self.shake.zoom(now)
+    }
+
+    pub fn shake_active(&self, now: std::time::Duration) -> bool {
+        self.shake.active(now)
     }
 
     /// Reload the cursor theme.
