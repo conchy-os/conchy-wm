@@ -715,6 +715,21 @@ impl ConfigPath {
             }
         }
 
+        // Watch the shell palette even before its first write. Keep embedded
+        // defaults self-contained and let administrator/user overrides win.
+        let frame = user_path.with_file_name("frame.kdl");
+        includes.push(frame.clone());
+        if let Ok(text) = fs::read_to_string(&frame) {
+            match Config::parse(&frame, &text).config {
+                Ok(theme) => {
+                    let ring = &mut config.borrow_mut().layout.focus_ring;
+                    ring.active_color = theme.layout.focus_ring.active_color;
+                    ring.inactive_color = theme.layout.focus_ring.inactive_color;
+                }
+                Err(err) => warn!("ignoring invalid shell palette: {err:?}"),
+            }
+        }
+
         if has_system {
             if let Err(err) = Config::apply_file(system_path, config.clone(), &mut includes) {
                 return ConfigParseResult {
@@ -2768,6 +2783,16 @@ binds {
         -            natural_scroll: false,
         +            natural_scroll: true,
 
+        -            width: 4.0,
+        +            width: 2.0,
+
+        -                r: 0.49803922,
+        -                g: 0.78431374,
+        -                b: 1.0,
+        +                r: 0.87058824,
+        +                g: 0.85882354,
+        +                b: 0.8352941,
+
         -                0.3333333333333333,
         +                0.33333,
 
@@ -2827,7 +2852,18 @@ binds {
             user_path: user_path.clone(),
             builtin_fallback: true,
         };
+        let frame = dir.join("frame.kdl");
+        assert!(path.load().includes.contains(&frame));
+        fs::write(
+            &frame,
+            "layout { focus-ring { active-color \"#123456\"; }; }",
+        )
+        .unwrap();
         let loaded = path.load().config.unwrap();
+        assert_eq!(
+            loaded.layout.focus_ring.active_color,
+            Color::from_rgba8_unpremul(0x12, 0x34, 0x56, 255)
+        );
         assert_eq!(loaded.layout.gaps, 6.0);
         assert_eq!(loaded.outputs.0.len(), 1);
         assert_eq!(loaded.outputs.0[0].scale.map(|s| s.0), Some(1.25));
