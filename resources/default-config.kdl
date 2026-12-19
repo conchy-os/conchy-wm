@@ -393,6 +393,8 @@ window-rule {
 // Round window content and its focus ring together.
 window-rule {
     geometry-corner-radius 12
+    // Keep client shadows and translucent margins clear of the focus color.
+    draw-border-with-background false
     clip-to-geometry true
 }
 
