@@ -4481,6 +4481,14 @@ impl Niri {
 
         let output_scale = Scale::from(output.current_scale().fractional_scale());
 
+        // Scale around the real hotspot, leaving hit testing and drag icons alone.
+        let origin = pointer_pos.to_physical_precise_round(output_scale);
+        let zoom = if self.tablet_cursor_location.is_none() {
+            self.cursor_manager.shake_zoom(self.start_time.elapsed())
+        } else {
+            1.
+        };
+
         match render_cursor {
             RenderCursor::Hidden => (),
             RenderCursor::Surface { surface, hotspot } => {
@@ -4494,7 +4502,13 @@ impl Niri {
                     output_scale,
                     1.,
                     Kind::Cursor,
-                    &mut |elem| push(elem.into()),
+                    &mut |elem| {
+                        if zoom > 1. {
+                            push(RescaleRenderElement::from_element(elem, origin, zoom).into());
+                        } else {
+                            push(elem.into());
+                        }
+                    },
                 );
             }
             RenderCursor::Named {
@@ -4517,6 +4531,9 @@ impl Niri {
                     None,
                     Kind::Cursor,
                 ) {
+                    Ok(element) if zoom > 1. => {
+                        push(RescaleRenderElement::from_element(element, origin, zoom).into())
+                    }
                     Ok(element) => push(element.into()),
                     Err(err) => {
                         warn!("error importing a cursor texture: {err:?}");
@@ -5427,6 +5444,9 @@ impl Niri {
             state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
             state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
             state.unfinished_animations_remain |= state.screen_transition.is_some();
+
+            state.unfinished_animations_remain |=
+                self.cursor_manager.shake_active(self.start_time.elapsed());
 
             // Also keep redrawing if the current cursor is animated.
             state.unfinished_animations_remain |= self
@@ -7952,6 +7972,8 @@ niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = BlendSurfaceRenderElement<R>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
+        LargeSurface = RescaleRenderElement<BlendSurfaceRenderElement<R>>,
+        LargePointer = RescaleRenderElement<MemoryRenderBufferRenderElement<R>>,
     }
 }
 
