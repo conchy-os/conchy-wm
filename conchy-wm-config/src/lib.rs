@@ -2774,6 +2774,14 @@ binds {
                 &format!("{default_config:#?}")
             ),
             @r#"
+        -                layout: "",
+        +                layout: "us,ru",
+
+        -                options: None,
+        +                options: Some(
+        +                    "grp:win_space_toggle",
+        +                ),
+
         -            numlock: false,
         +            numlock: true,
 
@@ -2798,6 +2806,9 @@ binds {
 
         -                0.6666666666666666,
         +                0.66667,
+
+        -    prefer_no_csd: false,
+        +    prefer_no_csd: true,
         "#,
         );
     }
