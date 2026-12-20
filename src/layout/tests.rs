@@ -4947,10 +4947,20 @@ fn expand_single_column_only_until_a_neighbor_arrives() {
     let mut options = Options::default();
     options.layout.expand_single_column = true;
     options.layout.gaps = 0.;
-    let add = |id| Op::AddWindow {
-        params: TestWindowParams::new(id),
+    let mut layout = check_ops_with_options(options, [Op::AddOutput(0)]);
+    // Op::AddWindow uses a client-chosen fixed width. Supply the shell's tiled preset.
+    let add = |layout: &mut Layout<TestWindow>, id| {
+        layout.add_window(
+            TestWindow::new(TestWindowParams::new(id)),
+            AddWindowTarget::Auto,
+            Some(PresetSize::Proportion(0.5)),
+            None,
+            false,
+            false,
+            ActivateWindow::default(),
+        );
     };
-    let mut layout = check_ops_with_options(options, [Op::AddOutput(0), add(1)]);
+    add(&mut layout, 1);
     let widths = |layout: &Layout<TestWindow>| {
         layout
             .windows()
@@ -4958,10 +4968,10 @@ fn expand_single_column_only_until_a_neighbor_arrives() {
             .collect::<Vec<_>>()
     };
     let full = widths(&layout)[0];
-    assert!(full > 0);
-    check_ops_on_layout(&mut layout, [add(2)]);
+    assert_eq!(full, 1280);
+    add(&mut layout, 2);
     assert_eq!(widths(&layout), vec![full / 2; 2]);
-    check_ops_on_layout(&mut layout, [add(3)]);
+    add(&mut layout, 3);
     assert_eq!(widths(&layout), vec![full / 2; 3]);
     check_ops_on_layout(&mut layout, [Op::CloseWindow(1), Op::CloseWindow(3)]);
     assert_eq!(widths(&layout), vec![full]);
