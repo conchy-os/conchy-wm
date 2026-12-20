@@ -722,7 +722,10 @@ impl ConfigPath {
         if let Ok(text) = fs::read_to_string(&frame) {
             match Config::parse(&frame, &text).config {
                 Ok(theme) => {
-                    let ring = &mut config.borrow_mut().layout.focus_ring;
+                    let mut config = config.borrow_mut();
+                    config.recent_windows.highlight.active_color =
+                        theme.layout.focus_ring.active_color;
+                    let ring = &mut config.layout.focus_ring;
                     ring.active_color = theme.layout.focus_ring.active_color;
                     ring.inactive_color = theme.layout.focus_ring.inactive_color;
                 }
