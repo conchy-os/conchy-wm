@@ -444,6 +444,26 @@ binds {
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
     XF86PowerOff allow-when-locked=true { spawn-sh "loginctl suspend"; }
 
+    // Copilot reports Super+Shift+F23. Recent xkeyboard-config maps the
+    // unmodified FK23 symbol to TouchpadOff. Only grab that chord with both modifiers.
+    Super+Shift+F23 repeat=false { spawn "conchy-shell" "toggle-launcher"; }
+    Super+Shift+XF86TouchpadOff repeat=false { spawn "conchy-shell" "toggle-launcher"; }
+    XF86Assistant repeat=false { spawn "conchy-shell" "toggle-launcher"; }
+    XF86Display repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg displays"; }
+    XF86ControlPanel repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg"; }
+    XF86Tools repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg"; }
+    XF86KbdBrightnessUp { spawn "brightnessctl" "-d" "*kbd_backlight*" "set" "+33%"; }
+    XF86KbdBrightnessDown { spawn "brightnessctl" "-d" "*kbd_backlight*" "set" "33%-"; }
+    XF86KbdLightOnOff repeat=false { spawn-sh "if ! brightnessctl -d '*kbd_backlight*' get >/dev/null 2>&1; then notify-send 'Keyboard backlight' 'No keyboard LED exposed by firmware'; exit; fi; brightnessctl -d '*kbd_backlight*' get | grep -qx 0 && brightnessctl -d '*kbd_backlight*' set 100% || brightnessctl -d '*kbd_backlight*' set 0"; }
+
+    // Some firmware buttons never produce a media key. Keep ordinary F-keys available.
+    Super+F4 repeat=false { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
+    Super+F7 repeat=false { spawn "conchy-shell" "toggle-launcher"; }
+    Super+F8 repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg displays"; }
+    Super+P repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg displays"; }
+    Super+F9 repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg"; }
+    Super+F10 repeat=false { spawn-sh "if ! brightnessctl -d '*kbd_backlight*' get >/dev/null 2>&1; then notify-send 'Keyboard backlight' 'No keyboard LED exposed by firmware'; exit; fi; brightnessctl -d '*kbd_backlight*' get | grep -qx 0 && brightnessctl -d '*kbd_backlight*' set 100% || brightnessctl -d '*kbd_backlight*' set 0"; }
+
     // Open/close the Overview: a zoomed-out view of workspaces and windows.
     // You can also move the mouse into the top-left hot corner,
     // or do a four-finger swipe up on a touchpad.
@@ -667,7 +687,7 @@ binds {
     // Mod+Space       { switch-layout "next"; }
     // Mod+Shift+Space { switch-layout "prev"; }
 
-    Print { screenshot; }
+    Print repeat=false { spawn "conchy-shot"; }
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
 
