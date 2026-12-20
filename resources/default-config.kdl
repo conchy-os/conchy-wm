@@ -408,7 +408,7 @@ binds {
 
     // Suggested binds for running programs: terminal, app launcher, screen locker.
     Mod+T hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
-    Mod+Return hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
+    Mod+Return hotkey-overlay-title="Open a terminal" { spawn "env" "CONCHY_NO_HERDR=1" "ghostty" "--gtk-single-instance=false"; }
     Mod+D hotkey-overlay-title="Open the Launcher: conchy-shell" { spawn "conchy-shell" "toggle-launcher"; }
     Mod+E hotkey-overlay-title="Open File Manager: conchy-files" { spawn "conchy-files"; }
     Mod+Shift+S hotkey-overlay-title="Take a Screenshot: conchy-shot" { spawn "conchy-shot"; }
@@ -505,7 +505,9 @@ binds {
     Mod+Shift+Down  { focus-monitor-down; }
     Mod+Shift+Up    { focus-monitor-up; }
     Mod+Shift+Right { focus-monitor-right; }
-    Mod+Shift+H     { focus-monitor-left; }
+    Mod+Shift+H repeat=false hotkey-overlay-title="Open or focus Herdr" {
+        spawn-sh r#"id=$(conchy-wm msg -j windows | jq -r 'first(.[] | select(.app_id == "com.conchy.Herdr") | .id) // empty'); if [ -n "$id" ]; then conchy-wm msg action focus-window --id "$id"; else exec flock -n -o "$XDG_RUNTIME_DIR/conchy-herdr.lock" ghostty --gtk-single-instance=false --class=com.conchy.Herdr -e herdr; fi"#
+    }
     Mod+Shift+J     { focus-monitor-down; }
     Mod+Shift+K     { focus-monitor-up; }
     Mod+Shift+L     { focus-monitor-right; }
@@ -708,4 +710,40 @@ binds {
     // Powers off the monitors. To turn them back on, do any input like
     // moving the mouse or pressing any other key.
     Mod+Shift+P { power-off-monitors; }
+}
+
+// Keep the overview background independent from the sharp workspace wallpaper.
+overview {
+    backdrop-color "#050505"
+}
+layer-rule {
+    match namespace="^awww-daemonoverview$"
+    place-within-backdrop true
+}
+blur {
+    passes 3
+    offset 3
+    saturation 0.9
+    noise 0.01
+}
+window-rule {
+    match app-id="^(com[.]mitchellh[.]ghostty|com[.]conchy[.]Herdr)$"
+    background-effect {
+        blur true
+        xray false
+    }
+}
+layer-rule {
+    match namespace="^launcher$"
+    background-effect {
+        blur true
+        xray true
+    }
+}
+recent-windows {
+    highlight {
+        padding 12
+        corner-radius 12
+        active-color "#d7d4d0"
+    }
 }

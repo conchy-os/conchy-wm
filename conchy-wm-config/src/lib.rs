@@ -722,7 +722,10 @@ impl ConfigPath {
         if let Ok(text) = fs::read_to_string(&frame) {
             match Config::parse(&frame, &text).config {
                 Ok(theme) => {
-                    let ring = &mut config.borrow_mut().layout.focus_ring;
+                    let mut config = config.borrow_mut();
+                    config.recent_windows.highlight.active_color =
+                        theme.layout.focus_ring.active_color;
+                    let ring = &mut config.layout.focus_ring;
                     ring.active_color = theme.layout.focus_ring.active_color;
                     ring.inactive_color = theme.layout.focus_ring.inactive_color;
                 }
@@ -2766,6 +2769,7 @@ binds {
         // Some notable omissions: the default config has some window rules, and an empty config
         // will not have any binds. Clear them out so they don't spam the diff.
         default_config.window_rules.clear();
+        default_config.layer_rules.clear();
         default_config.binds.0.clear();
 
         assert_snapshot!(
@@ -2809,6 +2813,30 @@ binds {
 
         -    prefer_no_csd: false,
         +    prefer_no_csd: true,
+
+        -        noise: 0.02,
+        -        saturation: 1.5,
+        +        noise: 0.01,
+        +        saturation: 0.9,
+
+        -            r: 0.15,
+        -            g: 0.15,
+        -            b: 0.15,
+        +            r: 0.019607844,
+        +            g: 0.019607844,
+        +            b: 0.019607844,
+
+        -                r: 0.6,
+        -                g: 0.6,
+        -                b: 0.6,
+        +                r: 0.84313726,
+        +                g: 0.83137256,
+        +                b: 0.8156863,
+
+        -            padding: 30.0,
+        -            corner_radius: 0.0,
+        +            padding: 12.0,
+        +            corner_radius: 12.0,
         "#,
         );
     }
