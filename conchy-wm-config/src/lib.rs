@@ -693,6 +693,10 @@ impl ConfigPath {
         let mut includes = Vec::new();
         let config = Rc::new(RefCell::new(Config::default()));
 
+        // Conchy session default. Keep the shared KDL readable by the compositor
+        // still running during a package upgrade. Explicit layout overrides win.
+        config.borrow_mut().layout.expand_single_column = true;
+
         if let Some(path) = defaults_path.filter(|p| p.exists()) {
             if let Err(err) = Config::apply_file(path, config.clone(), &mut includes) {
                 return ConfigParseResult {
@@ -1742,6 +1746,7 @@ binds {
                 ],
                 center_focused_column: OnOverflow,
                 always_center_single_column: false,
+                expand_single_column: false,
                 empty_workspace_above_first: false,
                 default_column_display: Tabbed,
                 gaps: 8.0,

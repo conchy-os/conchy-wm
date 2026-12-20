@@ -4941,3 +4941,38 @@ fn vertical_main_axis_drag_keeps_physical_pointer_anchor() {
     assert!((actual_anchor.x - pointer.x).abs() <= 1.);
     assert!((actual_anchor.y - pointer.y).abs() <= 1.);
 }
+
+#[test]
+fn expand_single_column_only_until_a_neighbor_arrives() {
+    let mut options = Options::default();
+    options.layout.expand_single_column = true;
+    options.layout.gaps = 0.;
+    let mut layout = check_ops_with_options(options, [Op::AddOutput(0)]);
+    // Op::AddWindow uses a client-chosen fixed width. Supply the shell's tiled preset.
+    let add = |layout: &mut Layout<TestWindow>, id| {
+        layout.add_window(
+            TestWindow::new(TestWindowParams::new(id)),
+            AddWindowTarget::Auto,
+            Some(PresetSize::Proportion(0.5)),
+            None,
+            false,
+            false,
+            ActivateWindow::default(),
+        );
+    };
+    add(&mut layout, 1);
+    let widths = |layout: &Layout<TestWindow>| {
+        layout
+            .windows()
+            .map(|(_, w)| w.requested_size().unwrap().w)
+            .collect::<Vec<_>>()
+    };
+    let full = widths(&layout)[0];
+    assert_eq!(full, 1280);
+    add(&mut layout, 2);
+    assert_eq!(widths(&layout), vec![full / 2; 2]);
+    add(&mut layout, 3);
+    assert_eq!(widths(&layout), vec![full / 2; 3]);
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1), Op::CloseWindow(3)]);
+    assert_eq!(widths(&layout), vec![full]);
+}
