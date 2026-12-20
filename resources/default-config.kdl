@@ -717,7 +717,7 @@ overview {
     backdrop-color "#050505"
 }
 layer-rule {
-    match namespace="^awww-daemon-overview$"
+    match namespace="^awww-daemonoverview$"
     place-within-backdrop true
 }
 blur {
