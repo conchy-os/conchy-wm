@@ -198,6 +198,8 @@ pub struct Column<W: LayoutElement> {
 
     /// Whether this column is full-width.
     is_full_width: bool,
+    // Temporary workspace state, never persisted as a user maximize.
+    solo: bool,
 
     /// Whether this column is going to be fullscreen.
     ///
@@ -568,6 +570,14 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         let working_size = self.working_area.size;
 
+        let width = if self.columns.is_empty()
+            && self.options.layout.expand_single_column
+            && width == Some(PresetSize::Proportion(0.5))
+        {
+            Some(PresetSize::Proportion(1.))
+        } else {
+            width
+        };
         let width = if let Some(size) = width {
             let size = match resolve_preset_size(size, &self.options, working_size.w, extra.w) {
                 ResolvedSize::Tile(mut size) => {
@@ -1351,6 +1361,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             }
         });
 
+        if let [existing] = self.columns.as_mut_slice() {
+            existing.set_solo(false);
+        }
+        column.set_solo(was_empty);
         column.update_config(
             self.view_size,
             self.working_area,
@@ -1547,6 +1561,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         let column = self.columns.remove(column_idx);
+        if let [remaining] = self.columns.as_mut_slice() {
+            remaining.set_solo(true);
+        }
         self.data.remove(column_idx);
 
         // Stop interactive resize.
@@ -4218,6 +4235,7 @@ impl<W: LayoutElement> Column<W> {
             width,
             preset_width_idx,
             is_full_width,
+            solo: false,
             is_pending_maximized: false,
             is_pending_fullscreen: false,
             display_mode,
@@ -4284,7 +4302,9 @@ impl<W: LayoutElement> Column<W> {
             update_sizes = true;
         }
 
-        if self.options.layout.gaps != options.layout.gaps {
+        if self.options.layout.expand_single_column != options.layout.expand_single_column
+            || self.options.layout.gaps != options.layout.gaps
+        {
             update_sizes = true;
         }
 
@@ -4748,6 +4768,23 @@ impl<W: LayoutElement> Column<W> {
         tile.window_height_for_tile_height(tile_cross_span)
     }
 
+    fn set_solo(&mut self, solo: bool) {
+        if self.solo != solo {
+            self.solo = solo;
+            if self.options.layout.expand_single_column
+                && self.width == ColumnWidth::Proportion(0.5)
+            {
+                self.update_tile_sizes(true);
+            }
+        }
+    }
+
+    fn expanded_solo(&self) -> bool {
+        self.solo
+            && self.options.layout.expand_single_column
+            && self.width == ColumnWidth::Proportion(0.5)
+    }
+
     fn update_tile_sizes(&mut self, animate: bool) {
         self.update_tile_sizes_with_transaction(animate, Transaction::new());
     }
@@ -4820,7 +4857,7 @@ impl<W: LayoutElement> Column<W> {
             .unwrap_or(f64::from(i32::MAX));
         let max_main_span = f64::max(max_main_span, min_main_span);
 
-        let desired_width = if self.is_full_width {
+        let desired_width = if self.is_full_width || self.expanded_solo() {
             ColumnWidth::Proportion(1.)
         } else {
             self.width
@@ -5132,7 +5169,8 @@ impl<W: LayoutElement> Column<W> {
     fn toggle_width(&mut self, tile_idx: Option<usize>, forwards: bool) {
         let tile_idx = tile_idx.unwrap_or(self.active_tile_idx);
 
-        let preset_idx = if self.is_full_width || self.is_pending_maximized {
+        let preset_idx = if self.is_full_width || self.expanded_solo() || self.is_pending_maximized
+        {
             None
         } else {
             self.preset_width_idx
@@ -5186,18 +5224,20 @@ impl<W: LayoutElement> Column<W> {
             self.is_pending_maximized = false;
             self.is_full_width = false;
         } else {
-            self.is_full_width = !self.is_full_width;
+            self.is_full_width = !(self.is_full_width || self.expanded_solo());
+            self.solo = false;
         }
 
         self.update_tile_sizes(true);
     }
 
     fn set_column_width(&mut self, change: SizeChange, tile_idx: Option<usize>, animate: bool) {
-        let current_width = if self.is_full_width || self.is_pending_maximized {
-            ColumnWidth::Proportion(1.)
-        } else {
-            self.width
-        };
+        let current_width =
+            if self.is_full_width || self.expanded_solo() || self.is_pending_maximized {
+                ColumnWidth::Proportion(1.)
+            } else {
+                self.width
+            };
 
         let current_main_span = self.resolve_column_main_span(current_width);
 
@@ -5241,6 +5281,7 @@ impl<W: LayoutElement> Column<W> {
             }
         };
 
+        self.solo = false;
         self.width = new_width;
         self.preset_width_idx = None;
         self.is_full_width = false;

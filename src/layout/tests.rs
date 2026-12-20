@@ -4941,3 +4941,28 @@ fn vertical_main_axis_drag_keeps_physical_pointer_anchor() {
     assert!((actual_anchor.x - pointer.x).abs() <= 1.);
     assert!((actual_anchor.y - pointer.y).abs() <= 1.);
 }
+
+#[test]
+fn expand_single_column_only_until_a_neighbor_arrives() {
+    let mut options = Options::default();
+    options.layout.expand_single_column = true;
+    options.layout.gaps = 0.;
+    let add = |id| Op::AddWindow {
+        params: TestWindowParams::new(id),
+    };
+    let mut layout = check_ops_with_options(options, [Op::AddOutput(0), add(1)]);
+    let widths = |layout: &Layout<TestWindow>| {
+        layout
+            .windows()
+            .map(|(_, w)| w.requested_size().unwrap().w)
+            .collect::<Vec<_>>()
+    };
+    let full = widths(&layout)[0];
+    assert!(full > 0);
+    check_ops_on_layout(&mut layout, [add(2)]);
+    assert_eq!(widths(&layout), vec![full / 2; 2]);
+    check_ops_on_layout(&mut layout, [add(3)]);
+    assert_eq!(widths(&layout), vec![full / 2; 3]);
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1), Op::CloseWindow(3)]);
+    assert_eq!(widths(&layout), vec![full]);
+}
