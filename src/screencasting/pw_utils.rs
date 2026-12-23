@@ -1208,7 +1208,6 @@ impl Cast {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub fn dequeue_buffer_and_render<R: NiriCaptureRenderer>(
         &mut self,
         renderer: &mut R,

@@ -1051,6 +1051,13 @@ impl State {
                     }
                 });
             }
+            Action::MoveWindowLeft | Action::MoveWindowRight => {
+                if let Some(ws) = self.niri.layout.active_workspace_mut() {
+                    ws.move_window_horizontally(matches!(action, Action::MoveWindowRight));
+                    self.maybe_warp_cursor_to_focus();
+                    self.niri.queue_redraw_all();
+                }
+            }
             Action::MoveColumnLeft => {
                 self.niri.layout.move_left();
                 self.maybe_warp_cursor_to_focus();
@@ -2064,7 +2071,7 @@ impl State {
                 self.niri.layout.expand_column_to_available_width();
             }
             Action::ShowHotkeyOverlay => {
-                // Delegated to shell / external launcher
+                spawn(vec!["conchy-shell", "toggle-launcher", ";keys"], None);
             }
             Action::MoveWorkspaceToMonitorLeft => {
                 if let Some(output) = self.niri.output_left() {

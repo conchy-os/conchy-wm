@@ -1049,6 +1049,21 @@ pub enum ColumnDisplay {
     Tabbed,
 }
 
+/// Temporary display arrangement for a panel and a selected connector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub enum ProjectionMode {
+    /// Only the laptop panel.
+    Internal,
+    /// Reproduce the panel on the external display.
+    Mirror,
+    /// Two independent logical displays.
+    Extend,
+    /// Only the external display.
+    External,
+}
+
 /// Output actions that conchy-wm can perform.
 // Variants in this enum should match the spelling of the ones in conchy-wm-config. Most thigs from
 // conchy-wm-config should be present here.
@@ -1058,6 +1073,14 @@ pub enum ColumnDisplay {
 #[cfg_attr(feature = "clap", command(subcommand_help_heading = "Actions"))]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum OutputAction {
+    /// Temporarily project a laptop panel onto this external connector.
+    Project {
+        /// Built-in connector name (for example eDP-1).
+        source: String,
+        #[cfg_attr(feature = "clap", arg(value_enum))]
+        /// Display arrangement.
+        mode: ProjectionMode,
+    },
     /// Turn off the output.
     Off,
     /// Turn on the output.

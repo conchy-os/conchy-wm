@@ -2297,6 +2297,7 @@ impl State {
 
     pub fn apply_transient_output_config(&mut self, name: &str, action: conchy_ipc::OutputAction) {
         self.modify_output_config(name, move |config| match action {
+            conchy_ipc::OutputAction::Project { .. } => unreachable!("handled by IPC server"),
             conchy_ipc::OutputAction::Off => config.off = true,
             conchy_ipc::OutputAction::On => config.off = false,
             conchy_ipc::OutputAction::Mode { mode } => {
@@ -3937,11 +3938,7 @@ impl Niri {
                 .is_some()
         };
 
-        if layer_popup_under(Layer::Bottom) || layer_popup_under(Layer::Background) {
-            return true;
-        }
-
-        false
+        layer_popup_under(Layer::Bottom) || layer_popup_under(Layer::Background)
     }
 
     /// Returns the workspace under the position to be activated.
@@ -7559,12 +7556,8 @@ impl Niri {
     }
 
     pub fn handle_focus_follows_mouse(&mut self, new_focus: &PointContents) {
-        let Some(ffm) = self.config.borrow().input.focus_follows_mouse else {
-            return;
-        };
-
         let pointer = &self.seat.get_pointer().unwrap();
-        if pointer.is_grabbed() {
+        if pointer.is_grabbed() || self.is_locked() {
             return;
         }
 
@@ -7580,6 +7573,12 @@ impl Niri {
                 self.layout.focus_output(output);
             }
         }
+
+        // Crossing a monitor boundary selects the destination for new windows.
+        // Hovering over a different window still requires focus-follows-mouse.
+        let Some(ffm) = self.config.borrow().input.focus_follows_mouse else {
+            return;
+        };
 
         if let Some(window) = &new_focus.window {
             if !self.layout.is_overview_open() && current_focus.window.as_ref() != Some(window) {

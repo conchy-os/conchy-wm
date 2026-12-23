@@ -1161,6 +1161,26 @@ impl<W: LayoutElement> Workspace<W> {
         }
     }
 
+    /// Detach the focused tile before moving it past other columns.
+    pub fn move_window_horizontally(&mut self, right: bool) {
+        let grouped = !self.floating_is_active.get()
+            && !self.axis().is_vertical()
+            && self
+                .scrolling
+                .active_column()
+                .is_some_and(|col| col.tiles().nth(1).is_some());
+        match (grouped, right) {
+            (true, false) => self.consume_or_expel_window_left(None),
+            (true, true) => self.consume_or_expel_window_right(None),
+            (false, false) => {
+                self.move_left();
+            }
+            (false, true) => {
+                self.move_right();
+            }
+        }
+    }
+
     pub fn move_left(&mut self) -> bool {
         if self.floating_is_active.get() {
             self.floating.move_left();

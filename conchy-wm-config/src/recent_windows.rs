@@ -245,10 +245,8 @@ fn default_binds() -> Vec<Bind> {
         }));
     };
 
-    for base_mod in [Modifiers::ALT, Modifiers::COMPOSITOR] {
-        push(Keysym::Tab, base_mod, MruFilter::All);
-        push(Keysym::grave, base_mod, MruFilter::AppId);
-    }
+    push(Keysym::Tab, Modifiers::ALT, MruFilter::All);
+    push(Keysym::grave, Modifiers::ALT, MruFilter::AppId);
 
     rv
 }

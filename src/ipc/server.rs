@@ -401,6 +401,21 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
         }
         Request::Output { output, action } => {
             action.validate()?;
+            if let conchy_ipc::OutputAction::Project { source, mode } = action {
+                let (tx, rx) = async_channel::bounded(1);
+                ctx.event_loop.insert_idle(move |state| {
+                    let result = state
+                        .backend
+                        .tty_checked()
+                        .ok_or_else(|| "Projection requires DRM".to_string())
+                        .and_then(|tty| tty.project(&mut state.niri, source, output, mode));
+                    let _ = tx.send_blocking(result);
+                });
+                rx.recv()
+                    .await
+                    .map_err(|_| "Projection cancelled".to_string())??;
+                return Ok(Response::OutputConfigChanged(OutputConfigChanged::Applied));
+            }
 
             let ipc_outputs = ctx.ipc_outputs.lock().unwrap();
             let found = ipc_outputs

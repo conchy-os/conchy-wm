@@ -193,6 +193,8 @@ pub enum Action {
     FocusWindowBottom,
     FocusWindowDownOrTop,
     FocusWindowUpOrBottom,
+    MoveWindowLeft,
+    MoveWindowRight,
     MoveColumnLeft,
     MoveColumnRight,
     MoveColumnToFirst,

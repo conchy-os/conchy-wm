@@ -404,12 +404,10 @@ binds {
 
     // Mod-Shift-/, which is usually the same as Mod-?,
     // shows a list of important hotkeys.
-    Mod+Shift+Slash { show-hotkey-overlay; }
+    Mod+Shift+Slash repeat=false { show-hotkey-overlay; }
 
     // Suggested binds for running programs: terminal, app launcher, screen locker.
-    Mod+T hotkey-overlay-title="Open a Terminal: ghostty" { spawn "ghostty"; }
     Mod+Return hotkey-overlay-title="Open a terminal" { spawn "env" "CONCHY_NO_HERDR=1" "ghostty" "--gtk-single-instance=false"; }
-    Mod+D hotkey-overlay-title="Open the Launcher: conchy-shell" { spawn "conchy-shell" "toggle-launcher"; }
     Mod+E hotkey-overlay-title="Open File Manager: conchy-files" { spawn "conchy-files"; }
     Mod+Shift+S hotkey-overlay-title="Take a Screenshot: conchy-shot" { spawn "conchy-shot"; }
     Mod allow-inhibiting=false hotkey-overlay-title="Open the Launcher: tap Mod" { spawn "conchy-shell" "toggle-launcher"; }
@@ -427,7 +425,7 @@ binds {
     XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+ -l 1.0"; }
     XF86AudioLowerVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-"; }
     XF86AudioMute        allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
-    XF86AudioMicMute     allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
+    XF86AudioMicMute     repeat=false allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
 
     // Example media keys mapping using playerctl.
     // This will work with any MPRIS-enabled media player.
@@ -444,131 +442,88 @@ binds {
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
     XF86PowerOff allow-when-locked=true { spawn-sh "loginctl suspend"; }
 
-    // Copilot reports Super+Shift+F23. Recent xkeyboard-config maps the
-    // unmodified FK23 symbol to TouchpadOff. Only grab that chord with both modifiers.
-    Super+Shift+F23 repeat=false { spawn "conchy-shell" "toggle-launcher"; }
-    Super+Shift+XF86TouchpadOff repeat=false { spawn "conchy-shell" "toggle-launcher"; }
-    XF86Assistant repeat=false { spawn "conchy-shell" "toggle-launcher"; }
-    XF86Display repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg displays"; }
+    XF86Display repeat=false { spawn "conchy-shell" "toggle-launcher" ";project"; }
     XF86ControlPanel repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg"; }
     XF86Tools repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg"; }
+    XF86VendorLogo repeat=false { spawn "conchy-shell" "toggle-control-center"; }
     XF86KbdBrightnessUp { spawn "brightnessctl" "-d" "*kbd_backlight*" "set" "+33%"; }
     XF86KbdBrightnessDown { spawn "brightnessctl" "-d" "*kbd_backlight*" "set" "33%-"; }
     XF86KbdLightOnOff repeat=false { spawn-sh "if ! brightnessctl -d '*kbd_backlight*' get >/dev/null 2>&1; then notify-send 'Keyboard backlight' 'No keyboard LED exposed by firmware'; exit; fi; brightnessctl -d '*kbd_backlight*' get | grep -qx 0 && brightnessctl -d '*kbd_backlight*' set 100% || brightnessctl -d '*kbd_backlight*' set 0"; }
 
     // Some firmware buttons never produce a media key. Keep ordinary F-keys available.
     Super+F4 repeat=false { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
-    Super+F7 repeat=false { spawn "conchy-shell" "toggle-launcher"; }
-    Super+F8 repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg displays"; }
-    Super+P repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg displays"; }
+    Super+F8 repeat=false { spawn "conchy-shell" "toggle-launcher" ";project"; }
     Super+F9 repeat=false { spawn "conchy-shell" "toggle-launcher" ";cfg"; }
     Super+F10 repeat=false { spawn-sh "if ! brightnessctl -d '*kbd_backlight*' get >/dev/null 2>&1; then notify-send 'Keyboard backlight' 'No keyboard LED exposed by firmware'; exit; fi; brightnessctl -d '*kbd_backlight*' get | grep -qx 0 && brightnessctl -d '*kbd_backlight*' set 100% || brightnessctl -d '*kbd_backlight*' set 0"; }
 
     // Open/close the Overview: a zoomed-out view of workspaces and windows.
-    // You can also move the mouse into the top-left hot corner,
-    // or do a four-finger swipe up on a touchpad.
+    // A four-finger touchpad swipe also opens the overview.
     Mod+O repeat=false { toggle-overview; }
 
-    Mod+Q repeat=false { close-window; }
+    Mod+C repeat=false { close-window; }
+    Alt+Space repeat=false { switch-layout "next"; }
 
-    Mod+Left  { focus-column-left; }
-    Mod+Down  { focus-window-down; }
-    Mod+Up    { focus-window-up; }
+    // Shift moves only the focused window. Ctrl targets monitors.
+    Mod+Left { focus-column-left; }
+    Mod+Down { focus-window-or-workspace-down; }
+    Mod+Up { focus-window-or-workspace-up; }
     Mod+Right { focus-column-right; }
-    Mod+H     { focus-column-left; }
-    Mod+J     { focus-window-down; }
-    Mod+K     { focus-window-up; }
-    Mod+L     { focus-column-right; }
+    Mod+H { focus-column-left; }
+    Mod+J { focus-window-or-workspace-down; }
+    Mod+K { focus-window-or-workspace-up; }
+    Mod+L { focus-column-right; }
 
-    Mod+Ctrl+Left  { move-column-left; }
-    Mod+Ctrl+Down  { move-window-down; }
-    Mod+Ctrl+Up    { move-window-up; }
-    Mod+Ctrl+Right { move-column-right; }
-    Mod+Ctrl+H     { move-column-left; }
-    Mod+Ctrl+J     { move-window-down; }
-    Mod+Ctrl+K     { move-window-up; }
-    Mod+Ctrl+L     { move-column-right; }
+    Mod+Shift+Left { move-window-left; }
+    Mod+Shift+Down { move-window-down-or-to-workspace-down; }
+    Mod+Shift+Up { move-window-up-or-to-workspace-up; }
+    Mod+Shift+Right { move-window-right; }
+    Mod+Shift+H { move-window-left; }
+    Mod+Shift+J { move-window-down-or-to-workspace-down; }
+    Mod+Shift+K { move-window-up-or-to-workspace-up; }
+    Mod+Shift+L { move-window-right; }
 
-    // Alternative commands that move across workspaces when reaching
-    // the first or last window in a column.
-    // Mod+J     { focus-window-or-workspace-down; }
-    // Mod+K     { focus-window-or-workspace-up; }
-    // Mod+Ctrl+J     { move-window-down-or-to-workspace-down; }
-    // Mod+Ctrl+K     { move-window-up-or-to-workspace-up; }
+    Mod+Ctrl+Left { focus-monitor-left; }
+    Mod+Ctrl+Down { focus-monitor-down; }
+    Mod+Ctrl+Up { focus-monitor-up; }
+    Mod+Ctrl+Right { focus-monitor-right; }
+    Mod+Ctrl+H { focus-monitor-left; }
+    Mod+Ctrl+J { focus-monitor-down; }
+    Mod+Ctrl+K { focus-monitor-up; }
+    Mod+Ctrl+L { focus-monitor-right; }
+
+    Mod+Ctrl+Shift+Left { move-window-to-monitor-left; }
+    Mod+Ctrl+Shift+Down { move-window-to-monitor-down; }
+    Mod+Ctrl+Shift+Up { move-window-to-monitor-up; }
+    Mod+Ctrl+Shift+Right { move-window-to-monitor-right; }
+    Mod+Ctrl+Shift+H { move-window-to-monitor-left; }
+    Mod+Ctrl+Shift+J { move-window-to-monitor-down; }
+    Mod+Ctrl+Shift+K { move-window-to-monitor-up; }
+    Mod+Ctrl+Shift+L { move-window-to-monitor-right; }
 
     Mod+Home { focus-column-first; }
-    Mod+End  { focus-column-last; }
-    Mod+Ctrl+Home { move-column-to-first; }
-    Mod+Ctrl+End  { move-column-to-last; }
+    Mod+End { focus-column-last; }
 
-    Mod+Shift+Left  { focus-monitor-left; }
-    Mod+Shift+Down  { focus-monitor-down; }
-    Mod+Shift+Up    { focus-monitor-up; }
-    Mod+Shift+Right { focus-monitor-right; }
-    Mod+Shift+H repeat=false hotkey-overlay-title="Open or focus Herdr" {
-        spawn-sh r#"id=$(conchy-wm msg -j windows | jq -r 'first(.[] | select(.app_id == "com.conchy.Herdr") | .id) // empty'); if [ -n "$id" ]; then conchy-wm msg action focus-window --id "$id"; else exec flock -n -o "$XDG_RUNTIME_DIR/conchy-herdr.lock" ghostty --gtk-single-instance=false --class=com.conchy.Herdr -e herdr; fi"#
-    }
-    Mod+Shift+J     { focus-monitor-down; }
-    Mod+Shift+K     { focus-monitor-up; }
-    Mod+Shift+L     { focus-monitor-right; }
+    Mod+Page_Down { focus-workspace-down; }
+    Mod+Shift+Page_Down { move-window-to-workspace-down focus=true; }
+    Mod+Page_Up { focus-workspace-up; }
+    Mod+Shift+Page_Up { move-window-to-workspace-up focus=true; }
+    Mod+U { focus-workspace-down; }
+    Mod+Shift+U { move-window-to-workspace-down focus=true; }
+    Mod+I { focus-workspace-up; }
+    Mod+Shift+I { move-window-to-workspace-up focus=true; }
 
-    Mod+Shift+Ctrl+Left  { move-column-to-monitor-left; }
-    Mod+Shift+Ctrl+Down  { move-column-to-monitor-down; }
-    Mod+Shift+Ctrl+Up    { move-column-to-monitor-up; }
-    Mod+Shift+Ctrl+Right { move-column-to-monitor-right; }
-    Mod+Shift+Ctrl+H     { move-column-to-monitor-left; }
-    Mod+Shift+Ctrl+J     { move-column-to-monitor-down; }
-    Mod+Shift+Ctrl+K     { move-column-to-monitor-up; }
-    Mod+Shift+Ctrl+L     { move-column-to-monitor-right; }
-
-    // Alternatively, there are commands to move just a single window:
-    // Mod+Shift+Ctrl+Left  { move-window-to-monitor-left; }
-    // ...
-
-    // And you can also move a whole workspace to another monitor:
-    // Mod+Shift+Ctrl+Left  { move-workspace-to-monitor-left; }
-    // ...
-
-    Mod+Page_Down      { focus-workspace-down; }
-    Mod+Page_Up        { focus-workspace-up; }
-    Mod+U              { focus-workspace-down; }
-    Mod+I              { focus-workspace-up; }
-    Mod+Ctrl+Page_Down { move-column-to-workspace-down; }
-    Mod+Ctrl+Page_Up   { move-column-to-workspace-up; }
-    Mod+Ctrl+U         { move-column-to-workspace-down; }
-    Mod+Ctrl+I         { move-column-to-workspace-up; }
-
-    // Alternatively, there are commands to move just a single window:
-    // Mod+Ctrl+Page_Down { move-window-to-workspace-down; }
-    // ...
-
-    Mod+Shift+Page_Down { move-workspace-down; }
-    Mod+Shift+Page_Up   { move-workspace-up; }
-    Mod+Shift+U         { move-workspace-down; }
-    Mod+Shift+I         { move-workspace-up; }
-
-    // You can bind mouse wheel scroll ticks using the following syntax.
-    // These binds will change direction based on the natural-scroll setting.
-    //
-    // To avoid scrolling through workspaces really fast, you can use
-    // the cooldown-ms property. The bind will be rate-limited to this value.
-    // You can set a cooldown on any bind, but it's most useful for the wheel.
-    Mod+WheelScrollDown      cooldown-ms=150 { focus-workspace-down; }
-    Mod+WheelScrollUp        cooldown-ms=150 { focus-workspace-up; }
-    Mod+Ctrl+WheelScrollDown cooldown-ms=150 { move-column-to-workspace-down; }
-    Mod+Ctrl+WheelScrollUp   cooldown-ms=150 { move-column-to-workspace-up; }
-
-    Mod+WheelScrollRight      { focus-column-right; }
-    Mod+WheelScrollLeft       { focus-column-left; }
-    Mod+Ctrl+WheelScrollRight { move-column-right; }
-    Mod+Ctrl+WheelScrollLeft  { move-column-left; }
-
-    // Usually scrolling up and down with Shift in applications results in
-    // horizontal scrolling; these binds replicate that.
-    Mod+Shift+WheelScrollDown      { focus-column-right; }
-    Mod+Shift+WheelScrollUp        { focus-column-left; }
-    Mod+Ctrl+Shift+WheelScrollDown { move-column-right; }
-    Mod+Ctrl+Shift+WheelScrollUp   { move-column-left; }
+    Mod+WheelScrollDown { focus-column-right; }
+    Mod+Shift+WheelScrollDown { move-window-right; }
+    Mod+WheelScrollUp { focus-column-left; }
+    Mod+Shift+WheelScrollUp { move-window-left; }
+    Mod+WheelScrollLeft { focus-column-left; }
+    Mod+Shift+WheelScrollLeft { move-window-left; }
+    Mod+WheelScrollRight { focus-column-right; }
+    Mod+Shift+WheelScrollRight { move-window-right; }
+    Mod+Ctrl+WheelScrollDown cooldown-ms=150 { focus-workspace-down; }
+    Mod+Ctrl+Shift+WheelScrollDown cooldown-ms=150 { move-window-to-workspace-down focus=true; }
+    Mod+Ctrl+WheelScrollUp cooldown-ms=150 { focus-workspace-up; }
+    Mod+Ctrl+Shift+WheelScrollUp cooldown-ms=150 { move-window-to-workspace-up focus=true; }
 
     // Similarly, you can bind touchpad scroll "ticks".
     // Touchpad scrolling is continuous, so for these binds it is split into
@@ -596,21 +551,15 @@ binds {
     Mod+7 { focus-workspace 7; }
     Mod+8 { focus-workspace 8; }
     Mod+9 { focus-workspace 9; }
-    Mod+Ctrl+1 { move-column-to-workspace 1; }
-    Mod+Ctrl+2 { move-column-to-workspace 2; }
-    Mod+Ctrl+3 { move-column-to-workspace 3; }
-    Mod+Ctrl+4 { move-column-to-workspace 4; }
-    Mod+Ctrl+5 { move-column-to-workspace 5; }
-    Mod+Ctrl+6 { move-column-to-workspace 6; }
-    Mod+Ctrl+7 { move-column-to-workspace 7; }
-    Mod+Ctrl+8 { move-column-to-workspace 8; }
-    Mod+Ctrl+9 { move-column-to-workspace 9; }
-
-    // Alternatively, there are commands to move just a single window:
-    // Mod+Ctrl+1 { move-window-to-workspace 1; }
-
-    // Switches focus between the current and the previous workspace.
-    // Mod+Tab { focus-workspace-previous; }
+    Mod+Shift+1 { move-window-to-workspace 1 focus=true; }
+    Mod+Shift+2 { move-window-to-workspace 2 focus=true; }
+    Mod+Shift+3 { move-window-to-workspace 3 focus=true; }
+    Mod+Shift+4 { move-window-to-workspace 4 focus=true; }
+    Mod+Shift+5 { move-window-to-workspace 5 focus=true; }
+    Mod+Shift+6 { move-window-to-workspace 6 focus=true; }
+    Mod+Shift+7 { move-window-to-workspace 7 focus=true; }
+    Mod+Shift+8 { move-window-to-workspace 8 focus=true; }
+    Mod+Shift+9 { move-window-to-workspace 9 focus=true; }
 
     // The following binds move the focused window in and out of a column.
     // If the window is alone, they will consume it into the nearby column to the side.
@@ -632,7 +581,7 @@ binds {
     Mod+Ctrl+R { reset-window-height; }
 
     Mod+F { maximize-column; }
-    Mod+Shift+F { fullscreen-window; }
+    Mod+Ctrl+F { fullscreen-window; }
 
     // While maximize-column leaves gaps and borders around the window,
     // maximize-window-to-edges doesn't: the window expands to the edges of the screen.
@@ -650,9 +599,9 @@ binds {
 
     // Expand the focused column to space not taken up by other fully visible columns.
     // Makes the column "fill the rest of the space".
-    Mod+Ctrl+F { expand-column-to-available-width; }
+    Mod+Alt+F { expand-column-to-available-width; }
 
-    Mod+C { center-column; }
+    Mod+Shift+C { center-column; }
 
     // Center all fully visible columns on screen.
     Mod+Ctrl+C { center-visible-columns; }
@@ -712,6 +661,10 @@ binds {
     Mod+Shift+P { power-off-monitors; }
 }
 
+gestures {
+    hot-corners { off; }
+}
+
 // Keep the overview background independent from the sharp workspace wallpaper.
 overview {
     backdrop-color "#050505"
@@ -741,6 +694,12 @@ layer-rule {
     }
 }
 recent-windows {
+    binds {
+        Alt+Tab { next-window; }
+        Alt+Shift+Tab { previous-window; }
+        Alt+grave { next-window filter="app-id"; }
+        Alt+Shift+grave { previous-window filter="app-id"; }
+    }
     highlight {
         padding 12
         corner-radius 12

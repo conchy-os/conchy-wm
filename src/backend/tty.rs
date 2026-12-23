@@ -109,7 +109,10 @@ const HDR_TEN_BIT_COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Xrgb2101010,
 ];
 
+mod projection;
+
 pub struct Tty {
+    projection: Option<projection::Projection>,
     config: Rc<RefCell<Config>>,
     session: LibSeatSession,
     udev_dispatcher: Dispatcher<'static, UdevBackend, State>,
@@ -399,6 +402,7 @@ struct TtyOutputState {
 }
 
 struct Surface {
+    mirror: Option<projection::Mirror>,
     name: OutputName,
     compositor: GbmDrmCompositor,
     connector: connector::Handle,
@@ -609,6 +613,7 @@ impl Tty {
             ignored_nodes: HashSet::new(),
             devices: HashMap::new(),
             dmabuf_global: None,
+            projection: None,
             update_output_config_on_resume: false,
             debug_tint: false,
             ipc_outputs: Arc::new(Mutex::new(HashMap::new())),
@@ -1168,6 +1173,15 @@ impl Tty {
             }
         }
 
+        if removed.iter().any(|id| {
+            device.known_crtcs.get(id).is_some_and(|info| {
+                self.projection
+                    .as_ref()
+                    .is_some_and(|p| p.contains(&info.name.connector))
+            })
+        }) {
+            self.projection = None;
+        }
         for crtc in &removed {
             self.connector_disconnected(niri, node, *crtc);
         }
@@ -1251,6 +1265,10 @@ impl Tty {
                     warn!("error resetting DrmCompositor state: {err:?}");
                 }
                 surface.compositor.reset_buffers();
+                if let Some(m) = &mut surface.mirror {
+                    m.pending = false;
+                    m.dirty = false;
+                }
             }
         }
 
@@ -1291,6 +1309,15 @@ impl Tty {
         }
 
         let mut device = self.devices.remove(&node).unwrap();
+        let lost_pair = device.known_crtcs.values().any(|info| {
+            self.projection
+                .as_ref()
+                .is_some_and(|p| p.contains(&info.name.connector))
+        });
+        if lost_pair {
+            self.projection = None;
+            self.on_output_config_changed(niri);
+        }
         let device_fd = device.drm.device_fd().device_fd();
 
         if let Some(lease_state) = &mut device.drm_lease_state {
@@ -1940,6 +1967,7 @@ impl Tty {
             tracy_client::PlotName::new_leak(format!("{connector_name} sequence delta"));
 
         let surface = Surface {
+            mirror: None,
             name: output_name,
             connector: connector.handle(),
             hdr_supported,
@@ -2011,6 +2039,9 @@ impl Tty {
         };
 
         debug!("disconnecting connector: {:?}", surface.name.connector);
+        if surface.mirror.is_some() {
+            return;
+        }
 
         let output = niri
             .global_space
@@ -2048,6 +2079,15 @@ impl Tty {
             error!("missing surface in vblank callback for crtc {crtc:?}");
             return None;
         };
+
+        if let Some(mirror) = &mut surface.mirror {
+            let _ = surface.compositor.frame_submitted();
+            mirror.pending = false;
+            if std::mem::take(&mut mirror.dirty) && niri.output_state.contains_key(&mirror.source) {
+                niri.queue_redraw(&mirror.source);
+            }
+            return None;
+        }
 
         // Finish the Tracy frame, if any.
         drop(surface.vblank_frame.take());
@@ -2173,6 +2213,11 @@ impl Tty {
         // Mark the last frame as submitted.
         match surface.compositor.frame_submitted() {
             Ok((mut feedback, target_presentation_time)) => {
+                if let Some(p) = self.projection.as_mut() {
+                    if p.contains(name) && !p.disabled(name) {
+                        p.first_frame = None;
+                    }
+                }
                 let refresh = match refresh_interval {
                     Some(refresh) => {
                         if output_state.frame_clock.vrr() {
@@ -2329,6 +2374,7 @@ impl Tty {
         target_presentation_time: Duration,
     ) -> RenderResult {
         let span = tracy_client::span!("Tty::render");
+        self.render_mirror(niri, output, target_presentation_time);
 
         let mut rv = RenderResult::Skipped;
 
@@ -3190,6 +3236,10 @@ impl Tty {
 
         for device in self.devices.values_mut() {
             for surface in device.surfaces.values_mut() {
+                if let Some(mirror) = &mut surface.mirror {
+                    mirror.pending = false;
+                    mirror.dirty = false;
+                }
                 if let Err(err) = surface.compositor.clear() {
                     warn!("error clearing drm surface: {err:?}");
                 }
@@ -3315,7 +3365,25 @@ impl Tty {
 
         // Figure out if we should disable laptop panels.
         let disable_laptop_panels = self.should_disable_laptop_panels(niri.is_lid_closed);
-        let should_disable = |connector: &str| disable_laptop_panels && is_laptop_panel(connector);
+        if disable_laptop_panels
+            || self.projection.as_ref().is_some_and(|p| {
+                let config = self.config.borrow();
+                self.devices
+                    .values()
+                    .flat_map(|device| device.known_crtcs.values())
+                    .any(|info| {
+                        p.contains(&info.name.connector)
+                            && config.outputs.find(&info.name).is_some_and(|o| o.off)
+                    })
+            })
+        {
+            self.projection = None;
+        }
+        let projection = self.projection.as_ref();
+        let should_disable = |connector: &str| {
+            (disable_laptop_panels && is_laptop_panel(connector))
+                || projection.is_some_and(|p| p.disabled(connector))
+        };
 
         let mut to_disconnect = vec![];
         let mut to_connect = vec![];
@@ -3331,6 +3399,18 @@ impl Tty {
                     .unwrap_or_default();
                 if config.off || should_disable(&surface.name.connector) {
                     to_disconnect.push((node, crtc));
+                    continue;
+                }
+
+                if surface.mirror.is_some() {
+                    if !projection.is_some_and(|p| p.mirrors(&surface.name.connector)) {
+                        if let Some(connector) =
+                            device.drm_scanner.connectors().get(&surface.connector)
+                        {
+                            to_disconnect.push((node, crtc));
+                            to_connect.push((node, connector.clone(), crtc, surface.name.clone()));
+                        }
+                    }
                     continue;
                 }
 

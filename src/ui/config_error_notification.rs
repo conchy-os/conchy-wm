@@ -250,10 +250,18 @@ fn render<R: NiriRenderer>(
 
 pub fn error_text(markup: bool) -> String {
     let command = if markup {
-        "<span face='monospace' bgcolor='#000000'>niri validate</span>"
+        "<span face='monospace' bgcolor='#000000'>conchy-wm validate</span>"
     } else {
-        "niri validate"
+        "conchy-wm validate"
     };
 
     format!("Failed to parse the config file. Please run {command} to see the errors.")
+}
+
+#[test]
+fn notification_and_screen_reader_use_the_installed_command() {
+    for markup in [false, true] {
+        let message = error_text(markup).replace('\u{a0}', " ");
+        assert!(message.contains("conchy-wm validate"));
+    }
 }

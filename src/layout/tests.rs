@@ -4976,3 +4976,43 @@ fn expand_single_column_only_until_a_neighbor_arrives() {
     check_ops_on_layout(&mut layout, [Op::CloseWindow(1), Op::CloseWindow(3)]);
     assert_eq!(widths(&layout), vec![full]);
 }
+
+#[test]
+fn horizontal_move_detaches_only_the_focused_tile_and_keeps_focus() {
+    for right in [true, false] {
+        let mut layout = Layout::default();
+        check_ops_on_layout(
+            &mut layout,
+            [
+                Op::AddOutput(1),
+                Op::AddWindow {
+                    params: TestWindowParams::new(1),
+                },
+                Op::AddWindow {
+                    params: TestWindowParams::new(2),
+                },
+                Op::ConsumeOrExpelWindowLeft { id: Some(2) },
+                Op::FocusWindow(2),
+            ],
+        );
+        let ws = layout.active_workspace_mut().unwrap();
+        ws.move_window_horizontally(right);
+        assert_eq!(ws.active_window().unwrap().id(), &2);
+        ws.focus_column_first();
+        assert_eq!(
+            ws.active_window().unwrap().id(),
+            if right { &1 } else { &2 }
+        );
+        ws.focus_column_last();
+        assert_eq!(
+            ws.active_window().unwrap().id(),
+            if right { &2 } else { &1 }
+        );
+        ws.move_window_horizontally(false);
+        ws.focus_column_first();
+        assert_eq!(
+            ws.active_window().unwrap().id(),
+            if right { &2 } else { &1 }
+        );
+    }
+}
