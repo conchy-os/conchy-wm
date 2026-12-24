@@ -687,7 +687,7 @@ window-rule {
     }
 }
 layer-rule {
-    match namespace="^launcher$"
+    match namespace="^(launcher|control-center|notification-center|notification-popup|calendar|mpris-panel|systray-menu|dock-context-menu|panel)$"
     background-effect {
         blur true
         xray false
