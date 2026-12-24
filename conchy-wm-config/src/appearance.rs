@@ -8,7 +8,7 @@ use smithay::backend::renderer::Color32F;
 use crate::utils::{Flag, MergeWith};
 use crate::FloatOrInt;
 
-pub const DEFAULT_BACKGROUND_COLOR: Color = Color::from_array_unpremul([0.25, 0.25, 0.25, 1.]);
+pub const DEFAULT_BACKGROUND_COLOR: Color = Color::from_array_unpremul([0.0, 0.0, 0.0, 1.]);
 pub const DEFAULT_BACKDROP_COLOR: Color = Color::from_array_unpremul([0.15, 0.15, 0.15, 1.]);
 
 /// RGB color in [0, 1] with unpremultiplied alpha.
