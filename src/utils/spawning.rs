@@ -62,6 +62,17 @@ pub fn restore_nofile_rlimit() {
     unsafe { setrlimit(RLIMIT_NOFILE, &rlim) };
 }
 
+/// Use the running Shell when possible. Keep the normal spawn path for
+/// startup, custom commands and prefilled launcher queries.
+fn notify_launcher(socket: &Path) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_write_timeout(Some(std::time::Duration::from_millis(100)))?;
+    stream.write_all(b"ipc:launcher:")
+}
+
 /// Spawns the command to run independently of the compositor.
 pub fn spawn<T: AsRef<OsStr> + Send + 'static>(command: Vec<T>, token: Option<XdgActivationToken>) {
     let _span = tracy_client::span!();
@@ -75,6 +86,16 @@ pub fn spawn<T: AsRef<OsStr> + Send + 'static>(command: Vec<T>, token: Option<Xd
         .name("Command Spawner".to_owned())
         .spawn(move || {
             let (command, args) = command.split_first().unwrap();
+            if command.as_ref() == OsStr::new("conchy-shell")
+                && matches!(args, [arg] if arg.as_ref() == OsStr::new("toggle-launcher"))
+            {
+                if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+                    let socket = Path::new(&dir).join("conchy-shell.sock");
+                    if notify_launcher(&socket).is_ok() {
+                        return;
+                    }
+                }
+            }
             spawn_sync(command, args, token);
         });
 
@@ -525,5 +546,28 @@ mod systemd {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn launcher_request_finishes_at_eof() {
+        let path = std::env::temp_dir().join(format!("launcher-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        super::notify_launcher(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut payload = String::new();
+        listener
+            .accept()
+            .unwrap()
+            .0
+            .read_to_string(&mut payload)
+            .unwrap();
+        assert_eq!(payload, "ipc:launcher:");
+        assert!(super::notify_launcher(&path).is_err());
     }
 }
