@@ -4350,7 +4350,7 @@ impl State {
             && self.niri.pressed_pointer_buttons.is_empty()
             && !matches!(
                 self.niri.touch_pointer_action,
-                Some(TouchPointerAction::Drag | TouchPointerAction::Scroll { .. })
+                Some(TouchPointerAction::Drag { .. } | TouchPointerAction::Scroll { .. })
             );
         if self.niri.touchscreen_swipe.down(slot, pos, eligible) {
             // Cancel native touch or the pending emulated tap, retaining the
@@ -4361,6 +4361,56 @@ impl State {
         }
         if self.niri.touchscreen_swipe.claimed() {
             return;
+        }
+
+        // A second finger during primary touch emulation starts a two-finger pinch gesture
+        // for pointer-only clients (e.g. GPUI `conchy-view`).
+        if let Some(slot1) = self.niri.touch_pointer_emulation_slot {
+            if slot != slot1 {
+                if let Some((mid, was_dragging)) = self
+                    .niri
+                    .touch_pointer_action
+                    .as_mut()
+                    .and_then(|a| a.start_pinch(slot1, slot, pos))
+                {
+                    const BTN_LEFT: u32 = 0x110;
+                    if let Some(pointer) = self.niri.seat.get_pointer() {
+                        if was_dragging {
+                            pointer.button(
+                                self,
+                                &ButtonEvent {
+                                    button: BTN_LEFT,
+                                    state: ButtonState::Released,
+                                    serial: SERIAL_COUNTER.next_serial(),
+                                    time: evt.time(),
+                                },
+                            );
+                            pointer.frame(self);
+                        }
+                        let under = self.niri.contents_under(mid);
+                        self.niri.pointer_contents.clone_from(&under);
+                        pointer.motion(
+                            self,
+                            under.surface,
+                            &MotionEvent {
+                                location: mid,
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time: evt.time(),
+                            },
+                        );
+                        pointer.frame(self);
+                        pointer.gesture_pinch_begin(
+                            self,
+                            &GesturePinchBeginEvent {
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time: evt.time(),
+                                fingers: 2,
+                            },
+                        );
+                    }
+                    return;
+                }
+            }
         }
 
         // While a primary touch slot is being emulated as a pointer click/drag, suppress
@@ -4495,6 +4545,7 @@ impl State {
                 self.niri.touch_pointer_emulation_slot = Some(slot);
                 self.niri.touch_pointer_action = Some(TouchPointerAction::Pending {
                     start: pos,
+                    last: pos,
                     scroll: under.layer.is_some(),
                 });
                 self.niri.pointer_visibility = PointerVisibility::Disabled;
@@ -4551,6 +4602,28 @@ impl State {
             return;
         }
 
+        if let Some(other_slot) = self
+            .niri
+            .touch_pointer_action
+            .as_ref()
+            .and_then(|a| a.pinch_other_slot(slot))
+        {
+            self.niri.touch_pointer_action = None;
+            self.niri.touch_pointer_emulation_slot = None;
+            self.niri.suppressed_touch_slots.insert(other_slot);
+            if let Some(pointer) = self.niri.seat.get_pointer() {
+                pointer.gesture_pinch_end(
+                    self,
+                    &GesturePinchEndEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: evt.time(),
+                        cancelled: false,
+                    },
+                );
+            }
+            return;
+        }
+
         match route_touch_up(
             &mut self.niri.touch_pointer_emulation_slot,
             &mut self.niri.active_native_touch_slots,
@@ -4587,6 +4660,38 @@ impl State {
         };
         self.niri.touchscreen_swipe.motion(slot, pos);
         if self.niri.touchscreen_swipe.claimed() {
+            return;
+        }
+
+        if let Some((mid, delta, scale)) = self
+            .niri
+            .touch_pointer_action
+            .as_mut()
+            .and_then(|a| a.pinch_motion(slot, pos))
+        {
+            if let Some(pointer) = self.niri.seat.get_pointer() {
+                let under = self.niri.contents_under(mid);
+                self.niri.pointer_contents.clone_from(&under);
+                pointer.motion(
+                    self,
+                    under.surface,
+                    &MotionEvent {
+                        location: mid,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: evt.time(),
+                    },
+                );
+                pointer.frame(self);
+                pointer.gesture_pinch_update(
+                    self,
+                    &GesturePinchUpdateEvent {
+                        time: evt.time(),
+                        delta,
+                        scale,
+                        rotation: 0.0,
+                    },
+                );
+            }
             return;
         }
 
@@ -4728,7 +4833,7 @@ impl State {
         };
         match action {
             TouchPointerAction::Pending { .. } if cancelled => return,
-            TouchPointerAction::Pending { .. } | TouchPointerAction::Drag => {
+            TouchPointerAction::Pending { .. } | TouchPointerAction::Drag { .. } => {
                 if matches!(action, TouchPointerAction::Pending { .. }) {
                     pointer.button(
                         self,
@@ -4756,6 +4861,16 @@ impl State {
                     .source(AxisSource::Finger)
                     .stop(Axis::Vertical);
                 pointer.axis(self, frame);
+            }
+            TouchPointerAction::Pinch { .. } => {
+                pointer.gesture_pinch_end(
+                    self,
+                    &GesturePinchEndEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time,
+                        cancelled: true,
+                    },
+                );
             }
         }
         pointer.frame(self);
