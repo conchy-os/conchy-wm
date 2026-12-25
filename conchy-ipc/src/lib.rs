@@ -4,7 +4,7 @@
 //! one, in order, and to each request it will respond with a single [`Reply`], which is a `Result`
 //! wrapping a [`Response`].
 //!
-//! If you send a [`Request::EventStream`], conchy will *stop* reading subsequent [`Request`]s, and
+//! After [`Request::EventStream`] or [`Request::EventStreamWithSnapshot`], conchy stops reading requests and
 //! will start continuously writing compositor [`Event`]s to the socket. If you'd like to read an
 //! event stream and write more requests at the same time, you need to use two IPC sockets.
 //!
@@ -113,6 +113,12 @@ pub enum Request {
     /// been removed. This can happen if the corresponding [`Event::WorkspacesChanged`] arrives
     /// before the corresponding [`Event::WindowOpenedOrChanged`].
     EventStream,
+    /// Like [`Request::EventStream`], with an explicit initial snapshot boundary.
+    ///
+    /// The reply is [`Response::EventStreamReady`]. Read exactly the announced number
+    /// of event lines before publishing the initial state, then continue on the same socket.
+    /// Older compositors may reject this request. Retry with [`Request::EventStream`].
+    EventStreamWithSnapshot,
     /// Respond with an error (for testing error handling).
     ReturnError,
     /// Request information about the overview.
@@ -144,6 +150,11 @@ pub type Reply = Result<Response, String>;
 pub enum Response {
     /// A request that does not need a response was handled successfully.
     Handled,
+    /// A subscription with a counted initial snapshot, followed by live events.
+    EventStreamReady {
+        /// Number of initial event lines, including any unknown to this client.
+        initial_events: u32,
+    },
     /// The version string for the running conchy-wm instance.
     Version(String),
     /// Information about connected outputs.

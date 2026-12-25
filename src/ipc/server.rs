@@ -9,7 +9,6 @@ use std::{env, io, process};
 
 use anyhow::Context;
 use async_channel::{Receiver, Sender, TrySendError};
-use calloop::futures::Scheduler;
 use calloop::io::Async;
 use conchy_ipc::state::{EventStreamState, EventStreamStatePart as _};
 use conchy_ipc::{
@@ -53,7 +52,6 @@ pub struct IpcServer {
 
 struct ClientCtx {
     event_loop: LoopHandle<'static, State>,
-    scheduler: Scheduler<()>,
     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
     event_streams: Rc<RefCell<Vec<EventStreamSender>>>,
     event_stream_state: Rc<RefCell<EventStreamState>>,
@@ -62,7 +60,6 @@ struct ClientCtx {
 struct EventStreamClient {
     events: Receiver<Event>,
     disconnect: Receiver<()>,
-    write: Box<dyn AsyncWrite + Unpin>,
 }
 
 struct EventStreamSender {
@@ -169,7 +166,6 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
 
     let ctx = ClientCtx {
         event_loop: state.niri.event_loop.clone(),
-        scheduler: state.niri.scheduler.clone(),
         ipc_outputs: state.backend.ipc_outputs(),
         event_streams: ipc_server.event_streams.clone(),
         event_stream_state: ipc_server.event_stream_state.clone(),
@@ -207,11 +203,13 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
             .context("error parsing request")
             .map_err(|err| err.to_string());
         let requested_error = matches!(request, Ok(Request::ReturnError));
-        let requested_event_stream = matches!(request, Ok(Request::EventStream));
-
-        let reply = match request {
+        let result = match request {
             Ok(request) => process(&ctx, request).await,
             Err(err) => Err(err),
+        };
+        let (reply, subscription): (Reply, _) = match result {
+            Ok((response, subscription)) => (Ok(response), subscription),
+            Err(err) => (Err(err), None),
         };
 
         if let Err(err) = &reply {
@@ -225,51 +223,48 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
         buf.push(b'\n');
         write.write_all(&buf).await.context("error writing reply")?;
 
-        if requested_event_stream {
-            let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
-            let (disconnect_tx, disconnect_rx) = async_channel::bounded(1);
-
-            // Spawn a task for the client.
-            let client = EventStreamClient {
-                events: events_rx,
-                disconnect: disconnect_rx,
-                write: Box::new(write) as _,
-            };
-            let future = async move {
-                if let Err(err) = handle_event_stream_client(client).await {
-                    warn!("error handling IPC event stream client: {err:?}");
-                }
-            };
-            if let Err(err) = ctx.scheduler.schedule(future) {
-                warn!("error scheduling IPC event stream future: {err:?}");
-            }
-
-            // Send the initial state.
-            {
-                let state = ctx.event_stream_state.borrow();
-                for event in state.replicate() {
-                    events_tx
-                        .try_send(event)
-                        .expect("initial event burst had more events than buffer size");
-                }
-            }
-
-            // Add it to the list.
-            {
-                let mut streams = ctx.event_streams.borrow_mut();
-                let sender = EventStreamSender {
-                    events: events_tx,
-                    disconnect: disconnect_tx,
-                };
-                streams.push(sender);
-            }
-
-            return Ok(());
+        if let Some(client) = subscription {
+            // Do not keep the senders alive through the reader task.
+            drop(ctx);
+            drop(read);
+            return handle_event_stream_client(client, write).await;
         }
     }
 }
 
-async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+// Capture and subscribe in one event-loop turn, before even the handshake write can
+// yield. Live events are queued immediately after the exact snapshot we counted.
+fn subscribe(
+    state: &EventStreamState,
+    streams: &mut Vec<EventStreamSender>,
+    counted: bool,
+) -> (Response, EventStreamClient) {
+    let snapshot = state.replicate();
+    let response = if counted {
+        Response::EventStreamReady {
+            initial_events: snapshot.len() as u32,
+        }
+    } else {
+        Response::Handled
+    };
+    let (events_tx, events) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
+    let (disconnect_tx, disconnect) = async_channel::bounded(1);
+    for event in snapshot {
+        events_tx
+            .try_send(event)
+            .expect("initial event burst had more events than buffer size");
+    }
+    streams.push(EventStreamSender {
+        events: events_tx,
+        disconnect: disconnect_tx,
+    });
+    (response, EventStreamClient { events, disconnect })
+}
+
+async fn process(
+    ctx: &ClientCtx,
+    request: Request,
+) -> Result<(Response, Option<EventStreamClient>), String> {
     let response = match request {
         Request::ReturnError => return Err(String::from("example compositor error")),
         Request::Version => Response::Version(version()),
@@ -414,7 +409,10 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
                 rx.recv()
                     .await
                     .map_err(|_| "Projection cancelled".to_string())??;
-                return Ok(Response::OutputConfigChanged(OutputConfigChanged::Applied));
+                return Ok((
+                    Response::OutputConfigChanged(OutputConfigChanged::Applied),
+                    None,
+                ));
             }
 
             let ipc_outputs = ctx.ipc_outputs.lock().unwrap();
@@ -460,7 +458,14 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let output = result.map_err(|_| String::from("error getting active output info"))?;
             Response::FocusedOutput(output)
         }
-        Request::EventStream => Response::Handled,
+        Request::EventStream | Request::EventStreamWithSnapshot => {
+            let (response, client) = subscribe(
+                &ctx.event_stream_state.borrow(),
+                &mut ctx.event_streams.borrow_mut(),
+                matches!(request, Request::EventStreamWithSnapshot),
+            );
+            return Ok((response, Some(client)));
+        }
         Request::OverviewState => {
             let state = ctx.event_stream_state.borrow();
             let is_open = state.overview.is_open;
@@ -491,7 +496,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
         }
     };
 
-    Ok(response)
+    Ok((response, None))
 }
 
 fn validate_action(action: &Action) -> Result<(), String> {
@@ -519,12 +524,11 @@ fn validate_action(action: &Action) -> Result<(), String> {
     Ok(())
 }
 
-async fn handle_event_stream_client(client: EventStreamClient) -> anyhow::Result<()> {
-    let EventStreamClient {
-        events,
-        disconnect,
-        mut write,
-    } = client;
+async fn handle_event_stream_client(
+    client: EventStreamClient,
+    mut write: impl AsyncWrite + Unpin,
+) -> anyhow::Result<()> {
+    let EventStreamClient { events, disconnect } = client;
 
     while let Ok(event) = events.recv().await {
         let mut buf = serde_json::to_vec(&event).context("error formatting event")?;
@@ -1023,5 +1027,59 @@ impl State {
         let event = Event::ScreenshotCaptured { path };
         state.apply(event.clone());
         server.send_event(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_boundary_precedes_live_events_and_preserves_legacy_handshake() {
+        for counted in [false, true] {
+            for keyboard_layouts in [
+                None,
+                Some(KeyboardLayouts {
+                    names: vec!["English".into()],
+                    current_idx: 0,
+                }),
+            ] {
+                let mut state = EventStreamState::default();
+                state.keyboard_layouts.keyboard_layouts = keyboard_layouts;
+                let mut streams = Vec::new();
+                let (response, client) = subscribe(&state, &mut streams, counted);
+                let initial = state.replicate();
+                let reply = serde_json::to_string(&Reply::Ok(response)).unwrap();
+                if counted {
+                    let expected = initial.len();
+                    assert_eq!(
+                        reply,
+                        format!(
+                            r#"{{"Ok":{{"EventStreamReady":{{"initial_events":{expected}}}}}}}"#
+                        )
+                    );
+                } else {
+                    assert_eq!(reply, r#"{"Ok":"Handled"}"#);
+                }
+
+                // An update can arrive while the handshake is still being written.
+                streams[0]
+                    .events
+                    .try_send(Event::ConfigLoaded { failed: true })
+                    .unwrap();
+                for expected in initial {
+                    let received = client.events.try_recv().unwrap();
+                    assert_eq!(
+                        serde_json::to_value(received).unwrap(),
+                        serde_json::to_value(expected).unwrap()
+                    );
+                }
+                assert!(matches!(
+                    client.events.try_recv(),
+                    Ok(Event::ConfigLoaded { failed: true })
+                ));
+                assert!(client.events.is_empty());
+            }
+        }
     }
 }
