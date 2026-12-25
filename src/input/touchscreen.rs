@@ -40,6 +40,8 @@ pub(crate) enum TouchPointerMotion {
     Scroll(f64),
 }
 
+type PinchMotion = (Point<f64, Logical>, Point<f64, Logical>, f64);
+
 impl TouchPointerAction {
     pub fn motion(&mut self, pos: Point<f64, Logical>) -> TouchPointerMotion {
         match *self {
@@ -91,7 +93,8 @@ impl TouchPointerAction {
             Self::Scroll { .. } | Self::Pinch { .. } => return None,
         };
         let midpoint = ((pos1.x + pos2.x) * 0.5, (pos1.y + pos2.y) * 0.5).into();
-        let initial_distance = (pos2 - pos1).x.hypot((pos2 - pos1).y).max(MIN_PINCH_DISTANCE);
+        let delta = pos2 - pos1;
+        let initial_distance = delta.x.hypot(delta.y).max(MIN_PINCH_DISTANCE);
         *self = Self::Pinch {
             slot1,
             pos1,
@@ -108,7 +111,7 @@ impl TouchPointerAction {
         &mut self,
         slot: TouchSlot,
         pos: Point<f64, Logical>,
-    ) -> Option<(Point<f64, Logical>, Point<f64, Logical>, f64)> {
+    ) -> Option<PinchMotion> {
         let Self::Pinch {
             slot1,
             pos1,
