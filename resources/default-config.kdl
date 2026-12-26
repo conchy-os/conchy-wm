@@ -680,7 +680,7 @@ blur {
     noise 0.01
 }
 window-rule {
-    match app-id="^(com[.]mitchellh[.]ghostty|com[.]conchy[.]Herdr|conchy-files|conchy-view)$"
+    match app-id="^(com[.]mitchellh[.]ghostty|com[.]conchy[.]Herdr|conchy-files|conchy-view|conchy-draw)$"
     background-effect {
         blur true
         xray false
