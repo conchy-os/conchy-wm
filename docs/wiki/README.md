@@ -1,4 +1,10 @@
-Welcome to the niri documentation!
+# Conchy WM · Layout and configuration
+
+[Build Conchy WM](../../README.md#build) · [Default KDL](../../resources/default-config.kdl) · [IPC](../../conchy-ipc/README.md)
+
+This directory contains documentation inherited from niri. For Conchy OS, check the [nested keybindings](https://github.com/conchy-os/conchy-os/blob/main/scripts/nested-config.kdl) and use `conchy-wm msg` for IPC. The upstream examples may use different command names, configuration paths and shortcuts.
+
+## Upstream niri documentation
 
 Feel free to look through usage and [Getting started](./Getting-Started.md).
 If you're looking for ways to configure niri, check out the [introduction to configuration](./Configuration:-Introduction.md).

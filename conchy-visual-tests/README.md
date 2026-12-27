@@ -1,14 +1,13 @@
-# niri-visual-tests
+# Conchy WM visual tests
 
-> [!NOTE]
->
-> This is a development-only app, you shouldn't package it.
+Inspect window placement, sizing and rendering with the compositor’s layout code and mock windows. Browse the [test cases](src/cases) or return to [Conchy WM](../README.md).
 
-This app contains a number of hard-coded test scenarios for visual inspection.
-It uses the real niri layout and rendering code, but with mock windows instead of Wayland clients.
-The idea is to go through the test scenarios and check that everything *looks* right.
+## Run the gallery
 
-## Running
+Install GTK 4 and libadwaita development files, then run this command from the workspace root in a graphical session.
 
-You will need recent GTK and libadwaita.
-Then, `cargo run`.
+```sh
+cargo run --locked -p conchy-visual-tests
+```
+
+The gallery is a development tool. Keep it out of desktop packages.
